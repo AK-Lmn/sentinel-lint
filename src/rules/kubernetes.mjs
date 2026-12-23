@@ -17,8 +17,8 @@ const KUBERNETES_GLOBS = ['k8s', 'manifests', 'deploy', 'charts'].flatMap((direc
 ]);
 const MAX_FINDINGS_PER_FILE = 100;
 
-// Merge keys can repeat a large mapping in every container.
-const MAX_SETTINGS = 2_000_000;
+// Every container can merge the same long chain of mappings.
+const MAX_MERGE_STEPS = 1_000_000;
 const PRIVILEGED_FLAG_RE = /(?:^|[\s"',[])(--privileged)(?:=(?:true|t|1))?(?=$|[\s"',\]])/gi;
 
 /**
@@ -43,26 +43,36 @@ function maskHelmActions(text) {
   return out + text.slice(copied);
 }
 
-/** Entries of a mapping with those of its `<<` merge keys, which come second. */
-function mappingEntries(node) {
-  const own = [];
-  const merged = [];
+/**
+ * The entries called `privileged` that count for a mapping. Its own entry
+ * replaces those that come in through `<<` merge keys. `index` keeps what is
+ * known about a mapping, so a large one is read once.
+ */
+function privilegedSettings(node, index) {
+  const found = [];
   const visited = new Set();
   const queue = [node];
-  for (let index = 0; index < queue.length; index += 1) {
-    const map = resolveNode(queue[index]);
+  for (let next = 0; next < queue.length; next += 1) {
+    const map = resolveNode(queue[next]);
     if (map === null || visited.has(map)) continue;
     visited.add(map);
-    if (map.kind === 'seq' && index > 0) for (const item of map.items) queue.push(item);
+    if (map.kind === 'seq' && next > 0) for (const item of map.items) queue.push(item);
     if (map.kind !== 'map') continue;
-    for (const entry of map.entries) {
-      if (scalarNode(entry.key)?.value === '<<') queue.push(entry.value);
-      else (index === 0 ? own : merged).push(entry);
+    let known = index.get(map);
+    if (known === undefined) {
+      known = { settings: [], merges: [] };
+      for (const entry of map.entries) {
+        const name = scalarNode(entry.key)?.value;
+        if (name === 'privileged') known.settings.push(entry);
+        else if (name === '<<') known.merges.push(entry.value);
+      }
+      index.set(map, known);
     }
+    found.push(...known.settings);
+    if (next === 0 && found.length > 0) break;
+    for (const source of known.merges) queue.push(source);
   }
-  // A key of the mapping itself replaces the merged one.
-  const names = new Set(own.map((entry) => scalarNode(entry.key)?.value));
-  return [...own, ...merged.filter((entry) => !names.has(scalarNode(entry.key)?.value))];
+  return { found, steps: queue.length };
 }
 
 /** Every string of a command, each one once however often an alias names it. */
@@ -121,7 +131,8 @@ export const privilegedContainerRule = defineRule({
       seen.add(offset);
       findings.push({ ...yaml.position(offset), message });
     };
-    let settings = 0;
+    const index = new Map();
+    let steps = 0;
     for (const yaml of readings) {
       const contexts = new Set();
       const commands = new Set();
@@ -129,15 +140,14 @@ export const privilegedContainerRule = defineRule({
         const name = scalarNode(entry.key)?.value;
         if (name === 'securityContext') {
           const context = resolveNode(entry.value);
-          if (contexts.has(context) || settings > MAX_SETTINGS) return;
+          if (contexts.has(context) || steps > MAX_MERGE_STEPS) return;
           contexts.add(context);
-          const entries = mappingEntries(context);
-          settings += entries.length;
-          for (const setting of entries) {
+          const settings = privilegedSettings(context, index);
+          steps += settings.steps;
+          for (const setting of settings.found) {
             const value = scalarNode(setting.value);
-            if (scalarNode(setting.key)?.value !== 'privileged' || value === null) continue;
             // Kubernetes rejects a quoted "true", it is not a boolean.
-            if (value.style !== 'plain' || !YAML_TRUE_WORDS.has(value.value.trim().toLowerCase())) continue;
+            if (value?.style !== 'plain' || !YAML_TRUE_WORDS.has(value.value.trim().toLowerCase())) continue;
             add(yaml, scalarOffset(scalarNode(setting.key), 0), 'This securityContext sets privileged: true. Remove it and grant only the capabilities the workload needs.');
           }
         } else if (name === 'command' || name === 'args') {
@@ -149,7 +159,7 @@ export const privilegedContainerRule = defineRule({
         }
       });
     }
-    if (settings > MAX_SETTINGS) {
+    if (steps > MAX_MERGE_STEPS) {
       ctx.diagnostic?.('yaml-work-limit', `${ctx.path}: too many merged settings; later containers were not checked`);
     }
     return findings;

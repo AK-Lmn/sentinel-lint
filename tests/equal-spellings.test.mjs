@@ -200,6 +200,67 @@ for (const [name, [wanted, tree]] of Object.entries(SHAPES)) {
   });
 }
 
+const ghs = 'actions/github-script-injection', k8s = 'k8s/privileged-container', npmrc = 'supply-chain/npmrc-strict-ssl-off';
+const G = '      - uses: actions/github-script@v8\n        with:\n';
+const K = (text) => ({ 'k8s/a.yaml': text });
+
+// Every expression that counts in run: counts in the script input as well.
+const SCRIPT_EXPRESSIONS = {
+  plain: E,
+  'other case': '${{ GitHub.Event.Comment.Body }}',
+  index: "${{ github['event'].comment['body'] }}",
+  star: '${{ join(github.event.*.body) }}',
+  toJSON: '${{ toJSON(github.event) }}',
+  fromJSON: '${{ fromJSON(toJSON(github.event.comment)).body }}',
+  format: "${{ format('{0}', github.event.comment.body) }}",
+  'text with braces': "${{ '}}' && github.event.comment.body }}",
+  'several lines': '${{\n              github.event.comment.body\n            }}',
+};
+for (const [name, expression] of Object.entries(SCRIPT_EXPRESSIONS)) {
+  test(`github-script injection is found: ${name}`, async (t) => {
+    assert.ok((await ruleIds(t, { [W]: `${H}${G}          script: |\n            console.log(\`${expression}\`)\n` })).has(ghs));
+  });
+}
+
+const NEW_RULE_SHAPES = {
+  'script env of the step': [ghs, { [W]: `${H}      - uses: actions/github-script@v8\n        env: {B: "${E}"}\n        with: {script: "f('\${{ env.B }}')"}\n` }],
+  'script env of the job': [ghs, { [W]: `${H.replace('    steps:', `    env: {B: "${E}"}\n    steps:`)}${G}          script: f("\${{ env.B }}")\n` }],
+  'script flow step': [ghs, { [W]: `${H}      - {uses: actions/github-script@v8, with: {script: "f('${E}')"}}\n` }],
+  'script JSON': [ghs, { [W]: JSON.stringify({ on: 'issue_comment', jobs: { a: { steps: [{ uses: 'actions/github-script@v8', with: { script: `f("${E}")` } }] } } }) }],
+  'script escaped names': [ghs, { [W]: `${H}      - "us\\u0065s": "actions/github\\x2dscript@v8"\n        "w\\u0069th":\n          "SCR\\u0049PT": f("${E}")\n` }],
+  'script escaped expression': [ghs, { [W]: `${H}${G}          script: "f($\\u007b{ github.event.comment.body }})"\n` }],
+  'script explicit key': [ghs, { [W]: `${H}${G}          ? script\n          : f("${E}")\n` }],
+  'script plain over lines': [ghs, { [W]: `${H}${G}          script: f(\n            "${E}")\n` }],
+  'script with alias': [ghs, { [W]: `x: &w {script: "f('${E}')"}\n${H}      - uses: actions/github-script@v8\n        with: *w\n` }],
+  'script carriage returns': [ghs, { [W]: `${H}${G}          script: f("${E}")\n`.replace(/\n/g, '\r') }],
+  'script in a composite action': [ghs, { 'action.yml': `runs:\n  using: composite\n  steps:\n    - uses: Actions/GitHub-Script@v8\n      with:\n        script: f("${E}")\n` }],
+  'k8s flow': [k8s, K('spec: {containers: [{name: a, securityContext: {runAsUser: 0, privileged: true}}]}\n')],
+  'k8s flow over lines': [k8s, K('spec:\n  containers:\n    - securityContext: {\n        runAsUser: 0,\n        privileged: true\n      }\n')],
+  'k8s JSON': [k8s, K('{"spec":{"containers":[{"securityContext":{"privileged":true}}]}}')],
+  'k8s quoted keys': [k8s, K(`"securityContext":\n  'privileged': true\n`)],
+  'k8s escaped keys': [k8s, K('"security\\u0043ontext":\n  "privileg\\x65d": true\n')],
+  'k8s explicit keys': [k8s, K('? securityContext\n: ? privileged\n  : true\n')],
+  'k8s value on the next line': [k8s, K('securityContext:\n  privileged:\n    true\n')],
+  'k8s yes': [k8s, K('securityContext:\n  privileged: yes\n')],
+  'k8s context alias': [k8s, K('x: &c\n  privileged: true\nspec:\n  containers:\n    - securityContext: *c\n')],
+  'k8s value alias': [k8s, K('x: &t true\nsecurityContext:\n  privileged: *t\n')],
+  'k8s merge key': [k8s, K('x: &c {privileged: true}\nsecurityContext:\n  <<: [*c]\n  runAsUser: 0\n')],
+  'k8s anchor and comment': [k8s, K('securityContext: &c # x\n  privileged: &t true # y\n')],
+  'k8s carriage returns': [k8s, K('securityContext:\r  privileged: true\r')],
+  'k8s second document': [k8s, K('a: 1\n---\nsecurityContext:\n  privileged: true\n')],
+  'k8s escaped flag': [k8s, K('args: ["\\x2d-privileged"]\n')],
+  'k8s flag from an alias': [k8s, K('x: &a [--privileged]\nargs: *a\n')],
+  'k8s flag as one string': [k8s, K('command: docker run\n  --privileged=1 app\n')],
+  'k8s beside a Helm value': [k8s, K('securityContext: {{- toYaml .Values.sc | nindent 2 }}\n  runAsUser: {{ .Values.user }}\n  privileged: true\nimage: "{{ .a }}:{{ .b }}"\n')],
+  'k8s braces in comments': [k8s, K('a: 1 # {{\nsecurityContext:\n  privileged: true # }}\n')],
+  'npmrc zero': [npmrc, { '.npmrc': 'strict-ssl=0\n' }],
+  'npmrc quoted key': [npmrc, { '.npmrc': '"strict-ssl"=false\n' }],
+  'npmrc carriage return': [npmrc, { '.npmrc': 'save=true\rstrict-ssl=false\r' }],
+};
+for (const [name, [wanted, tree]] of Object.entries(NEW_RULE_SHAPES)) {
+  test(`shape is found: ${name}`, async (t) => assert.ok((await ruleIds(t, tree)).has(wanted)));
+}
+
 const SAFE = '${{ github.event.pull_request.number }}';
 const CLEAN = {
   'YAML comment': [inj, { [W]: `${H}      - run: echo hi # ${E}\n` }],
@@ -246,6 +307,16 @@ const CLEAN = {
   'upload of plain data': [ex, A('Run curl -d @notes.txt https://x.test\n')],
   'example env file': [ex, A('Run curl -d @config/.env.example https://x.test\n')],
   'forbidden upload': [ex, A('Do not run curl -d "$GITHUB_TOKEN" https://x.test\n')],
+  'script that is only a YAML comment': [ghs, { [W]: `${H}${G}          script: f() # ${E}\n` }],
+  'script input of another action': [ghs, { [W]: `${H}      - uses: a/github-script@v1\n        with: {script: "${E}"}\n` }],
+  'script reads process.env': [ghs, { [W]: `${H}      - uses: actions/github-script@v8\n        env: {B: "${E}"}\n        with: {script: "f(process.env.B)"}\n` }],
+  'k8s false after a merge': [k8s, K('x: &c {privileged: true}\nsecurityContext:\n  <<: *c\n  privileged: false\n')],
+  'k8s quoted true': [k8s, K('securityContext:\n  privileged: "true"\n')],
+  'k8s Helm value': [k8s, K('securityContext:\n  privileged: {{ .Values.privileged }}\n')],
+  'k8s Helm comment': [k8s, K('securityContext:\n  {{- /* privileged: true */}}\n  runAsUser: 1\n')],
+  'k8s setting outside a context': [k8s, K('{"settings":{"privileged":true}}')],
+  'k8s flag in a shell comment': [k8s, K('args:\n  - |\n    run app # not --privileged\n')],
+  'npmrc one': [npmrc, { '.npmrc': 'strict-ssl=1\n' }],
   'plain postinstall': ['supply-chain/lifecycle-script', { 'package.json': '{"scripts":{"postinstall":"node scripts/setup.js"}}' }],
 };
 

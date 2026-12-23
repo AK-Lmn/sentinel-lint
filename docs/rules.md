@@ -42,8 +42,8 @@ rest of it is still read.
 A YAML comment is not reported. A shell comment inside the script is, when the
 value can contain a line break, because the text after the break is a command.
 
-Not covered: the `script:` input of `actions/github-script`, and untrusted text
-that arrives through a step output or a matrix value.
+Not covered: untrusted text that arrives through a step output or a matrix
+value. The `script:` input of `actions/github-script` has its own rule, below.
 
 ## actions/github-script-injection
 
@@ -76,7 +76,8 @@ runs that input as JavaScript, so the expanded text becomes code.
 
 An expression inside a JavaScript comment is still reported, because a newline
 in the value ends the comment. The rule uses the same list of untrusted contexts
-as `actions/script-injection`.
+as `actions/script-injection` and reads the same spellings of an expression and
+of the YAML around it, including `env.NAME` with an untrusted value.
 
 ## actions/expression-dataflow
 
@@ -453,10 +454,10 @@ securityContext:
     drop: [ALL]
 ```
 
-The rule reads literal values line by line. It does not render Helm templates,
-so `privileged: {{ .Values.privileged }}` is not reported, and it does not
-follow a `securityContext` written as a flow mapping over several lines. Text in
-block scalars outside `command` and `args`, such as ConfigMap data, is ignored.
+Block, flow, JSON, quoted and escaped forms, aliases, `<<` merge keys and the
+YAML words `yes` and `on` mean the same. A quoted `"true"` is not reported,
+because Kubernetes rejects it. The rule does not render Helm templates, so
+`privileged: {{ .Values.privileged }}` is not reported. Text in block scalars outside `command` and `args`, such as ConfigMap data, is ignored.
 
 ## mcp/cross-server-toxic-flow
 
@@ -784,7 +785,7 @@ upstream branch or tarball changes cannot alter builds silently.
 - CWE: CWE-319
 - Files: `**/.npmrc`
 
-Reports `strict-ssl=false` and any `registry` or `@scope:registry` value that is
+Reports `strict-ssl=false`, also written as `0`, and any `registry` or `@scope:registry` value that is
 not an `https://` URL. Either one lets someone on the network path replace the
 packages npm installs.
 

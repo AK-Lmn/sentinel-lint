@@ -68,8 +68,8 @@ A scan is incomplete when a finding could be missing:
 
 - more than `maxFiles` files, or folders deeper than 32 levels
 - a file or folder that cannot be read
-- a workflow, action, Dockerfile, Compose file, agent instruction file, MCP
-  manifest or `package.json` that is larger than `maxFileSize`
+- a workflow, action, Dockerfile, Compose file, Kubernetes manifest, agent
+  instruction file, MCP manifest, `package.json` or `.npmrc` that is larger than `maxFileSize`
 - one of those names as a symbolic link to a file that the scan did not read
 - a rule that failed, or a file that is too large or too deeply nested for a rule
 

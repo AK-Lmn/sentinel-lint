@@ -31,11 +31,15 @@ A security release. Update if you use sentinel-lint to block pull requests.
 
 ### Added
 
+- Added `actions/github-script-injection`, which reports untrusted expressions in the script of `actions/github-script`. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#42](https://github.com/draarivpatel-ui/sentinel-lint/pull/42).
+- Added `supply-chain/npmrc-strict-ssl-off`, which reports an `.npmrc` that turns TLS verification off or uses a registry without HTTPS. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#43](https://github.com/draarivpatel-ui/sentinel-lint/pull/43).
+- Added `k8s/privileged-container`, which reports privileged containers in Kubernetes manifests and Helm charts. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#44](https://github.com/draarivpatel-ui/sentinel-lint/pull/44).
+- Thank you @thecodeworm for all three. The pack now has 38 rules.
 - `getMembers` returns every entry of a repeated JSON key.
 
 ### Upgrade impact
 
-- Expect new findings where an unsafe setting was written in one of the forms above.
+- Expect new findings where an unsafe setting was written in one of the forms above, and from the three new rules.
 - A repository with more than `maxFiles` files, or with a workflow, Dockerfile, agent or MCP file above `maxFileSize`, now exits with 4 until you raise the limit or exclude the path. `--fail-on off` and `fail-on: none` still never fail after a scan.
 - An unsafe expression in a YAML comment is no longer reported, because GitHub never runs it.
 
