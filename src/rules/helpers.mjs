@@ -5,7 +5,7 @@
  * findings, which keeps every rule deterministic and easy to unit test.
  */
 
-import { getMember, parseJsonDocument } from '../json-pos.mjs';
+import { getMembers, parseJsonDocument } from '../json-pos.mjs';
 
 const MCP_BASENAMES = new Set([
   'mcp.json',
@@ -61,35 +61,43 @@ export function getMcpServers(rootNode) {
   const servers = [];
   const seen = new Set();
   for (const containerKey of ['mcpServers', 'servers']) {
-    const container = getMember(rootNode, containerKey);
-    if (container === null || container.value.type !== 'object') continue;
-    for (const entry of container.value.entries) {
-      if (entry.value.type !== 'object') continue;
-      const key = `${entry.key}|${entry.keyLine}:${entry.keyColumn}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      servers.push({ name: entry.key, node: entry.value, line: entry.keyLine, column: entry.keyColumn });
+    for (const container of getMembers(rootNode, containerKey)) {
+      if (container.value.type !== 'object') continue;
+      for (const entry of container.value.entries) {
+        if (entry.value.type !== 'object') continue;
+        const key = `${entry.key}|${entry.keyLine}:${entry.keyColumn}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        servers.push({ name: entry.key, node: entry.value, line: entry.keyLine, column: entry.keyColumn });
+      }
     }
   }
   return servers;
 }
 
+// Rules ask for many positions in the same text. The line starts of the last
+// text are kept, so a file full of matches does not cost a scan per match.
+let indexedText = null;
+let lineStarts = [0];
+
 /**
  * 1-based line and column for a character offset.
  */
 export function positionAt(text, offset) {
-  let line = 1;
-  let column = 1;
-  const limit = Math.min(Math.max(offset, 0), text.length);
-  for (let index = 0; index < limit; index += 1) {
-    if (text.charCodeAt(index) === 10) {
-      line += 1;
-      column = 1;
-    } else {
-      column += 1;
-    }
+  if (text !== indexedText) {
+    lineStarts = [0];
+    for (let index = text.indexOf('\n'); index !== -1; index = text.indexOf('\n', index + 1)) lineStarts.push(index + 1);
+    indexedText = text;
   }
-  return { line, column };
+  const target = Math.min(Math.max(offset, 0), text.length);
+  let low = 0;
+  let high = lineStarts.length - 1;
+  while (low < high) {
+    const middle = (low + high + 1) >> 1;
+    if (lineStarts[middle] <= target) low = middle;
+    else high = middle - 1;
+  }
+  return { line: low + 1, column: target - lineStarts[low] + 1 };
 }
 
 /**
@@ -235,6 +243,19 @@ export function looksLikePlaceholderLine(lineText) {
   return /(example|placeholder|redacted|dummy|fake|sample|xxxx|your[-_ ]|insert[-_ ]|token[-_ ]here|key[-_ ]here|test[-_ ]only)/i.test(
     String(lineText),
   );
+}
+
+const PLACEHOLDER_WINDOW = 120;
+
+/** The part of a line close enough to a match to say that it is a sample. */
+export function placeholderContext(text, index, length) {
+  let start = Math.max(0, index - PLACEHOLDER_WINDOW);
+  let end = Math.min(text.length, index + length + PLACEHOLDER_WINDOW);
+  const before = text.lastIndexOf('\n', index - 1);
+  if (index > 0 && before >= start) start = before + 1;
+  const after = text.slice(index, end).indexOf('\n');
+  if (after !== -1) end = index + after;
+  return text.slice(start, end);
 }
 
 /**

@@ -1,9 +1,9 @@
 /**
  * Adapter: Dockerfile and Compose configuration.
  *
- * Container files are read line by line for the same reason as workflow YAML:
- * the dangerous shapes are small, stable and still visible when the rest of a
- * hand written file is only approximately valid.
+ * Dockerfiles are read with Docker's own line rules, including here-documents.
+ * Compose files go through the shared YAML reader, so a setting is found in
+ * block, flow, quoted, escaped and aliased form.
  */
 
 import { defineRule } from '../rule-api.mjs';
@@ -11,6 +11,8 @@ import {
   imageRepositoryMatchesPrefix,
   parseImageReference,
 } from '../image-ref.mjs';
+import { maskShellQuotes, remoteShellMatches } from './remote-shell.mjs';
+import { readYaml, resolveNode, scalarNode, scalarOffset, visitEntries } from './yaml-reader.mjs';
 
 const DOCS = 'docs/rules.md#';
 const OWASP_MISCONFIGURATION = 'A05:2021-Security Misconfiguration';
@@ -90,6 +92,35 @@ function readDockerParserDirective(line, state) {
   return true;
 }
 
+const HEREDOC_INSTRUCTIONS = new Set(['RUN', 'COPY', 'ADD', 'ONBUILD']);
+
+/**
+ * Lines of the here-documents that an instruction opens. Without this the
+ * body would be read as instructions of its own. BuildKit rejects a file whose
+ * here-document never ends, so in that case nothing is skipped.
+ */
+function readHeredocs(text, lines, startIndex) {
+  if (!text.includes('<<')) return null;
+  const names = [];
+  for (const word of text.split(/\s+/)) {
+    const match = /^\d*<<(-?)(["']?)([^\s<"']+)\2$/.exec(word);
+    if (match !== null) names.push({ name: match[3], tabs: match[1] === '-' });
+  }
+  if (names.length === 0) return null;
+  const body = [];
+  let index = startIndex;
+  for (const { name, tabs } of names) {
+    for (;;) {
+      if (index >= lines.length) return null;
+      const line = tabs ? lines[index].replace(/^\t+/, '') : lines[index];
+      index += 1;
+      if (line === name) break;
+      body.push(line);
+    }
+  }
+  return { body: body.join('\n'), nextIndex: index };
+}
+
 function collectDockerInstructionResult(text) {
   const lines = textLines(text);
   if (lines.length > 0 && lines[0].startsWith('\ufeff')) lines[0] = lines[0].slice(1);
@@ -125,12 +156,20 @@ function collectDockerInstructionResult(text) {
     const trimmed = logical.trim();
     const match = /^([A-Za-z]+)(?:\s+([\s\S]*))?$/.exec(trimmed);
     if (match === null) continue;
-    instructions.push({
+    const entry = {
       instruction: match[1].toUpperCase(),
       line: startLine,
       column,
       text: (match[2] ?? '').trim(),
-    });
+    };
+    if (HEREDOC_INSTRUCTIONS.has(entry.instruction)) {
+      const heredoc = readHeredocs(entry.text, lines, index);
+      if (heredoc !== null) {
+        entry.heredoc = heredoc.body;
+        index = heredoc.nextIndex;
+      }
+    }
+    instructions.push(entry);
   }
 
   return { instructions, reliable: state.reliable, escapeToken: state.escapeToken };
@@ -319,7 +358,7 @@ function effectiveUser(stage) {
 
 function isRootUserValue(value) {
   const user = String(value).split(':')[0].trim().toLowerCase();
-  return user === 'root' || user === '0';
+  return user === 'root' || /^0+$/.test(user);
 }
 
 function finalStageContext(text) {
@@ -411,43 +450,36 @@ const explicitRootUser = defineRule({
   },
 });
 
-function maskShellQuotes(text) {
-  const chars = String(text).split('');
-  let quote = null;
-  let escaped = false;
-  for (let index = 0; index < chars.length; index += 1) {
-    const char = chars[index];
-    if (quote !== null) {
-      if (escaped) {
-        chars[index] = ' ';
-        escaped = false;
-        continue;
-      }
-      if (char === '\\' && quote === '"') {
-        chars[index] = ' ';
-        escaped = true;
-        continue;
-      }
-      if (char === quote) {
-        quote = null;
-        continue;
-      }
-      chars[index] = ' ';
-      continue;
-    }
-    if (char === "'" || char === '"') quote = char;
+/** Shell text of a RUN instruction: shell form, exec form and here-documents. */
+function shellCommands(instruction) {
+  let text = instruction.text;
+  if (instruction.instruction === 'ONBUILD') {
+    const trigger = /^RUN\s+([\s\S]*)$/i.exec(text);
+    if (trigger === null) return [];
+    text = trigger[1];
+  } else if (instruction.instruction !== 'RUN') {
+    return [];
   }
-  return chars.join('');
-}
-
-const PIPE_TO_SHELL_RE = /\b(?:curl|wget)\b[\s\S]*?\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|fish|ksh)\b/i;
-const SHELL_COMMAND_RE = /\b(?:sh|bash|zsh|dash|fish|ksh)\s+-c\b/i;
-const DOWNLOADER_RE = /\b(?:curl|wget)\b/i;
-
-function pipeToShell(text) {
-  const masked = maskShellQuotes(text);
-  if (PIPE_TO_SHELL_RE.test(masked)) return true;
-  return SHELL_COMMAND_RE.test(masked) && DOWNLOADER_RE.test(text) && text.includes('|');
+  const { rest } = extractDockerBuilderFlags(text, '\\');
+  if (rest.startsWith('[')) {
+    try {
+      const args = JSON.parse(rest);
+      if (Array.isArray(args) && args.every((arg) => typeof arg === 'string')) {
+        text = args.map((arg) => (/\s/.test(arg) ? `"${arg.replace(/"/g, "'")}"` : arg)).join(' ');
+      }
+    } catch {
+      // Not a JSON array, so Docker runs it in shell form.
+    }
+  }
+  const commands = [text];
+  if (instruction.heredoc !== undefined) {
+    const program = text.replace(/\d*<<-?\S+/g, ' ').trim().split(/\s+/)[0];
+    // The body is a script only when a shell reads it. "cat <<EOF" is data.
+    if (program === '' || program.startsWith('--') || /^(?:\S*\/)?(?:sh|bash|zsh|dash|ksh|ash)$/.test(program)) {
+      commands.push(...instruction.heredoc.replace(/(\\|\|)[ \t]*\n/g, (match, end) => (end === '|' ? '| ' : ' ')).split('\n').filter((line) => !/^\s*#/.test(line)));
+    }
+  }
+  return commands;
 }
 
 const curlPipeShell = defineRule({
@@ -465,7 +497,7 @@ const curlPipeShell = defineRule({
   check(ctx) {
     const findings = [];
     for (const instruction of collectDockerInstructions(ctx.text)) {
-      if (instruction.instruction !== 'RUN' || !pipeToShell(instruction.text)) continue;
+      if (!shellCommands(instruction).some((command) => remoteShellMatches(command, maskShellQuotes(command)).length > 0)) continue;
       findings.push({
         line: instruction.line,
         column: instruction.column,
@@ -506,64 +538,48 @@ const remoteAdd = defineRule({
   },
 });
 
-function stripYamlComment(text) {
-  let quote = null;
-  for (let index = 0; index < text.length; index += 1) {
-    const char = text[index];
-    if (quote !== null) {
-      if (char === quote) quote = null;
-      continue;
-    }
-    if (char === '"' || char === "'") {
-      quote = char;
-      continue;
-    }
-    if (char === '#' && (index === 0 || /\s/.test(text[index - 1]))) {
-      return text.slice(0, index);
-    }
+const DOCKER_SOCKET_RE = /^\/+(?:var\/+)?run\/+docker\.sock$/;
+
+/** Compose replaces ${NAME:-default} before it reads a value. */
+function withDefaults(value) {
+  return value.replace(/\$\{[A-Za-z_][A-Za-z0-9_]*(?::?-([^{}$]*))?[^{}$]*\}/g, (match, fallback) => fallback ?? '');
+}
+
+function composeValue(node) {
+  return withDefaults(scalarNode(node)?.value ?? '').trim();
+}
+
+const composeFiles = new WeakMap();
+
+function readCompose(ctx) {
+  let yaml = composeFiles.get(ctx.file);
+  if (yaml === undefined) {
+    yaml = readYaml(ctx.text);
+    composeFiles.set(ctx.file, yaml);
   }
-  return text;
-}
-
-function unquote(value) {
-  const trimmed = String(value).trim();
-  if (trimmed.length >= 2) {
-    const quote = trimmed[0];
-    if ((quote === '"' || quote === "'") && trimmed[trimmed.length - 1] === quote) {
-      return trimmed.slice(1, -1);
-    }
+  if (yaml.truncated) {
+    ctx.diagnostic?.('yaml-work-limit', `${ctx.path}: YAML reader limit reached; later content was not analyzed`);
   }
-  return trimmed;
-}
-
-function stripYamlNodeProperties(value) {
-  let rest = String(value).trim();
-  for (;;) {
-    const match = /^(?:&[A-Za-z0-9_-]+|![^\s]+)\s+/.exec(rest);
-    if (match === null) return rest;
-    rest = rest.slice(match[0].length);
+  if (yaml.errors.length > 0) {
+    const [error] = yaml.errors;
+    ctx.diagnostic?.('yaml-syntax', `${ctx.path}: not valid YAML at line ${error.line}, column ${error.column}: ${error.message}; the rest was still read`);
   }
+  return yaml;
 }
 
-function yamlScalar(raw) {
-  let value = stripYamlNodeProperties(stripYamlComment(String(raw)));
-  value = unquote(value);
-  const token = /^[^\s]+/.exec(value);
-  return token === null ? '' : unquote(token[0]);
+/** Entries named `name` whose value passes the test, at the position of the key. */
+function composeSettings(ctx, name, accepts) {
+  const yaml = readCompose(ctx);
+  const found = [];
+  visitEntries(yaml, (entry) => {
+    if (scalarNode(entry.key)?.value.toLowerCase() !== name || !accepts(composeValue(entry.value).toLowerCase())) return;
+    found.push(yaml.position(entry.key.start));
+  });
+  return found;
 }
 
-function composeKeyValue(line, key) {
-  const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const pattern = new RegExp(`^([ \\t]*)(?:-[ \\t]+)?(?:(['"])${escaped}\\2|${escaped})[ \\t]*:[ \\t]*(.*)$`, 'i');
-  const match = pattern.exec(line);
-  if (match === null) return null;
-  const rawValue = stripYamlNodeProperties(stripYamlComment(match[3] ?? ''));
-  return { indent: match[1].length, column: match[1].length + 1, value: yamlScalar(match[3] ?? ''), rawValue };
-}
-
-function composeLines(text) {
-  return textLines(text);
-}
+// Compose turns the YAML 1.1 words into booleans as well.
+const TRUE_WORDS = new Set(['true', 'yes', 'on', 'y']);
 
 const privilegedMode = defineRule({
   id: 'container/privileged-mode',
@@ -578,20 +594,11 @@ const privilegedMode = defineRule({
   fix: 'Remove privileged: true and grant only the specific capability or device the service needs, after confirming no narrower runtime or host integration exists.',
   match: isComposeFile,
   check(ctx) {
-    const findings = [];
-    const lines = composeLines(ctx.text);
-    for (let index = 0; index < lines.length; index += 1) {
-      if (/^\s*#/.test(lines[index])) continue;
-      const parsed = composeKeyValue(lines[index], 'privileged');
-      if (parsed === null || parsed.value.toLowerCase() !== 'true') continue;
-      findings.push({
-        line: index + 1,
-        column: parsed.column,
-        message:
-          'This Compose service sets privileged: true. Remove it or replace it with the smallest specific capability the workload requires.',
-      });
-    }
-    return findings;
+    return composeSettings(ctx, 'privileged', (value) => TRUE_WORDS.has(value)).map((position) => ({
+      ...position,
+      message:
+        'This Compose service sets privileged: true. Remove it or replace it with the smallest specific capability the workload requires.',
+    }));
   },
 });
 
@@ -608,180 +615,43 @@ const hostNetwork = defineRule({
   fix: 'Use an explicit Compose network and publish only required ports. Reserve host networking for a documented host-level agent that cannot work another way.',
   match: isComposeFile,
   check(ctx) {
-    const findings = [];
-    const lines = composeLines(ctx.text);
-    for (let index = 0; index < lines.length; index += 1) {
-      if (/^\s*#/.test(lines[index])) continue;
-      const parsed = composeKeyValue(lines[index], 'network_mode');
-      if (parsed === null || parsed.value.toLowerCase() !== 'host') continue;
-      findings.push({
-        line: index + 1,
-        column: parsed.column,
-        message:
-          'This Compose service uses network_mode: host. Use an isolated Compose network with explicit published ports instead.',
-      });
-    }
-    return findings;
+    return composeSettings(ctx, 'network_mode', (value) => value === 'host').map((position) => ({
+      ...position,
+      message:
+        'This Compose service uses network_mode: host. Use an isolated Compose network with explicit published ports instead.',
+    }));
   },
 });
 
-function appendFlowCharacter(state, char, line, column) {
-  if (state.itemLine === null) {
-    if (/\s/.test(char)) return;
-    state.itemLine = line;
-    state.itemColumn = column;
+/** The same file by every path that names it: //var/run, /run, /var/run/../run. */
+function isDockerSocketPath(value) {
+  if (!value.startsWith('/')) return false;
+  const segments = [];
+  for (const segment of value.split('/')) {
+    if (segment === '..') segments.pop();
+    else if (segment !== '' && segment !== '.') segments.push(segment);
   }
-  state.current += char;
+  return DOCKER_SOCKET_RE.test(`/${segments.join('/')}`);
 }
 
-function pushFlowEntry(state, entries) {
-  const text = state.current.trim();
-  if (text.length > 0) entries.push({ line: state.itemLine ?? 1, column: state.itemColumn ?? 1, text });
-  state.current = '';
-  state.itemLine = null;
-  state.itemColumn = null;
-}
-
-function feedFlowVolumeLine(state, entries, line, lineNumber) {
-  let index = 0;
-  if (!state.started) {
-    const start = line.indexOf('[');
-    if (start === -1) return;
-    state.started = true;
-    index = start + 1;
+/** Scalar that names the host side of one volume entry, or null. */
+function volumeSource(item) {
+  const volume = resolveNode(item);
+  if (volume === null) return null;
+  if (volume.kind === 'scalar') return isDockerSocketPath(composeValue(volume).split(':')[0]) ? volume : null;
+  if (volume.kind !== 'map') return null;
+  for (const entry of volume.entries) {
+    const key = scalarNode(entry.key)?.value.toLowerCase();
+    if ((key === 'source' || key === 'src') && isDockerSocketPath(composeValue(entry.value))) return scalarNode(entry.value);
   }
-
-  for (; index < line.length; index += 1) {
-    const char = line[index];
-    if (state.quote !== null) {
-      appendFlowCharacter(state, char, lineNumber, index + 1);
-      if (state.escaped) {
-        state.escaped = false;
-      } else if (state.quote === '"' && char === '\\') {
-        state.escaped = true;
-      } else if (char === state.quote) {
-        if (state.quote === "'" && line[index + 1] === "'") {
-          appendFlowCharacter(state, line[index + 1], lineNumber, index + 2);
-          index += 1;
-        } else {
-          state.quote = null;
-        }
-      }
-      continue;
-    }
-
-    if (char === '#' && (index === 0 || /\s/.test(line[index - 1]))) break;
-    if (char === '"' || char === "'") {
-      state.quote = char;
-      appendFlowCharacter(state, char, lineNumber, index + 1);
-      continue;
-    }
-    if (char === '[') {
-      state.nestedList += 1;
-      appendFlowCharacter(state, char, lineNumber, index + 1);
-      continue;
-    }
-    if (char === '{') {
-      state.nestedMap += 1;
-      appendFlowCharacter(state, char, lineNumber, index + 1);
-      continue;
-    }
-    if (char === ']') {
-      if (state.nestedList === 0) {
-        pushFlowEntry(state, entries);
-        state.done = true;
-        return;
-      }
-      state.nestedList -= 1;
-      appendFlowCharacter(state, char, lineNumber, index + 1);
-      continue;
-    }
-    if (char === '}') {
-      state.nestedMap = Math.max(0, state.nestedMap - 1);
-      appendFlowCharacter(state, char, lineNumber, index + 1);
-      continue;
-    }
-    if (char === ',' && state.nestedList === 0 && state.nestedMap === 0) {
-      pushFlowEntry(state, entries);
-      continue;
-    }
-    appendFlowCharacter(state, char, lineNumber, index + 1);
-  }
-
-  if (state.current.length > 0) state.current += ' ';
-}
-
-function collectFlowVolumeEntries(lines, startIndex, firstLine) {
-  const state = {
-    started: false,
-    done: false,
-    quote: null,
-    escaped: false,
-    nestedList: 0,
-    nestedMap: 0,
-    current: '',
-    itemLine: null,
-    itemColumn: null,
-  };
-  const entries = [];
-  feedFlowVolumeLine(state, entries, firstLine, startIndex + 1);
-  for (let cursor = startIndex + 1; !state.done && cursor < lines.length; cursor += 1) {
-    feedFlowVolumeLine(state, entries, lines[cursor], cursor + 1);
-  }
-  return entries;
-}
-
-function composeVolumeLines(lines) {
-  const result = [];
-  for (let index = 0; index < lines.length; index += 1) {
-    if (/^\s*#/.test(lines[index])) continue;
-    const parsed = composeKeyValue(lines[index], 'volumes');
-    if (parsed === null) continue;
-    if (parsed.rawValue.startsWith('[')) {
-      result.push(...collectFlowVolumeEntries(lines, index, lines[index]));
-      continue;
-    }
-
-    let flowStart = null;
-    if (parsed.rawValue === '') {
-      for (let cursor = index + 1; cursor < lines.length; cursor += 1) {
-        const line = lines[cursor];
-        if (line.trim() === '' || /^\s*#/.test(line)) continue;
-        const indent = (/^[ \t]*/.exec(line) ?? [''])[0].length;
-        if (indent <= parsed.indent) break;
-        if (line.trim().startsWith('[')) flowStart = cursor;
-        break;
-      }
-    }
-    if (flowStart !== null) {
-      result.push(...collectFlowVolumeEntries(lines, flowStart, lines[flowStart]));
-      continue;
-    }
-
-    for (let cursor = index + 1; cursor < lines.length; cursor += 1) {
-      const line = lines[cursor];
-      if (line.trim() === '') continue;
-      const indent = (/^[ \t]*/.exec(line) ?? [''])[0].length;
-      if (indent <= parsed.indent) break;
-      result.push({ line: cursor + 1, column: 1, text: line });
-    }
-  }
-  return result;
+  return null;
 }
 
 /** True when a compose volume entry uses the host Docker socket as source. */
 export function isDockerSocketVolumeLine(line) {
-  const cleaned = stripYamlComment(line).trim();
-  if (cleaned === '') return false;
-
-  const longSyntax = /(?:^|[\s,{])(?:['"]?(?:source|src)['"]?)\s*:\s*['"]?\/var\/run\/docker\.sock['"]?(?=\s*[,}]|$)/i;
-  if (longSyntax.test(cleaned)) return true;
-
-  const listItem = /^-\s+(.+)$/.exec(cleaned);
-  const scalar = unquote(listItem === null ? cleaned : listItem[1]);
-  if (scalar.startsWith('{')) return longSyntax.test(scalar);
-  const source = scalar.split(':')[0];
-  return source === '/var/run/docker.sock';
+  const root = readYaml(line).documents[0];
+  if (root === undefined) return false;
+  return (root.kind === 'seq' ? root.items : [root]).some((item) => volumeSource(item) !== null);
 }
 
 const dockerSocketMount = defineRule({
@@ -797,17 +667,24 @@ const dockerSocketMount = defineRule({
   fix: 'Remove the socket mount. Use a remote, least privilege API proxy or a tightly scoped external job when container orchestration is truly required.',
   match: isComposeFile,
   check(ctx) {
+    const yaml = readCompose(ctx);
     const findings = [];
-    for (const entry of composeVolumeLines(composeLines(ctx.text))) {
-      if (!isDockerSocketVolumeLine(entry.text)) continue;
-      const column = Math.max(1, (entry.column ?? 1) + entry.text.indexOf('/var/run/docker.sock'));
-      findings.push({
-        line: entry.line,
-        column,
-        message:
-          'This service mounts /var/run/docker.sock, which grants control of the host Docker daemon. Remove the mount or use a least privilege proxy.',
-      });
-    }
+    const seen = new Set();
+    visitEntries(yaml, (entry) => {
+      if (scalarNode(entry.key)?.value.toLowerCase() !== 'volumes') return;
+      const volumes = resolveNode(entry.value);
+      if (volumes === null || volumes.kind !== 'seq') return;
+      for (const item of volumes.items) {
+        const source = volumeSource(item);
+        if (source === null || seen.has(source)) continue;
+        seen.add(source);
+        findings.push({
+          ...yaml.position(scalarOffset(source, Math.max(0, source.value.indexOf('/')))),
+          message:
+            'This service mounts /var/run/docker.sock, which grants control of the host Docker daemon. Remove the mount or use a least privilege proxy.',
+        });
+      }
+    });
     return findings;
   },
 });

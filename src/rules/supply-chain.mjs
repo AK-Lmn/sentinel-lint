@@ -21,7 +21,7 @@ const OWASP_INTEGRITY = 'A08:2021-Software and Data Integrity Failures';
 
 const SHELL_PIPE_PATTERN = /(?<!\|)\|(?!\|)/;
 const FETCH_TOOL_PATTERN = /\b(?:curl|wget)\b/i;
-const NODE_EVAL_PATTERN = /\bnode\s+(?:-[A-Za-z0-9-]+\s+)*(?:-e|--eval)\b/i;
+const NODE_EVAL_PATTERN = /\bnode\s+(?:-[A-Za-z0-9-]+\s+)*(?:-e|--eval|-p|--print|-pe)\b/i;
 const EXTERNAL_SCRIPT_PATTERN = /(?:^|[\s;&"'`])(?:\.\.\/|\/(?:tmp|var|opt|etc|usr|home|root)\/|~\/|https?:\/\/)/i;
 
 function classifyLifecycleRisk(command) {
@@ -43,6 +43,17 @@ function classifyLifecycleRisk(command) {
   return null;
 }
 
+/** The parsed manifest, or null when package managers cannot read it either. */
+function parseManifest(ctx) {
+  try {
+    return parseJsonDocument(ctx.text);
+  } catch (error) {
+    if (!(error instanceof JsonDocumentError)) throw error;
+    if (error.limit) ctx.diagnostic?.('json-depth-limit', `${ctx.path}: ${error.message}; the file was not checked`);
+    return null;
+  }
+}
+
 export const lifecycleScriptRule = defineRule({
   id: 'supply-chain/lifecycle-script',
   title: 'Package install lifecycle script runs a risky command',
@@ -59,13 +70,8 @@ export const lifecycleScriptRule = defineRule({
     'Remove unnecessary install scripts, replace remote fetches or inline eval with a checked-in script under the repository, and review lifecycle hooks before installing with --ignore-scripts when possible.',
   appliesTo: ['**/package.json'],
   check(ctx) {
-    let root;
-    try {
-      root = parseJsonDocument(ctx.text);
-    } catch (error) {
-      if (error instanceof JsonDocumentError) return [];
-      throw error;
-    }
+    const root = parseManifest(ctx);
+    if (root === null) return [];
 
     const scripts = getMember(root, 'scripts');
     if (scripts === null || scripts.value.type !== 'object') return [];
@@ -146,13 +152,8 @@ export const gitUrlDependencyRule = defineRule({
   fix: 'Publish the package to a registry and pin an exact semver version backed by a lockfile with integrity hashes.',
   appliesTo: ['**/package.json'],
   check(ctx) {
-    let root;
-    try {
-      root = parseJsonDocument(ctx.text);
-    } catch (error) {
-      if (error instanceof JsonDocumentError) return [];
-      throw error;
-    }
+    const root = parseManifest(ctx);
+    if (root === null) return [];
 
     const findings = [];
     for (const section of DEPENDENCY_SECTIONS) {

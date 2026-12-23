@@ -9,6 +9,9 @@
 
 import { defineRule } from '../rule-api.mjs';
 import { positionAt } from './helpers.mjs';
+import { maskProseQuotes, maskShellQuotes, remoteShellMatches } from './remote-shell.mjs';
+
+export { maskShellQuotes };
 
 const DOCS = 'docs/rules.md#';
 const AGENT_BASENAMES = new Set(['.cursorrules', 'claude.md', 'agents.md', 'skill.md']);
@@ -158,6 +161,23 @@ const invisibleZeroWidthUnicode = defineRule({
   },
 });
 
+/** Drop trailing blanks. A regular expression anchored at the end is quadratic here. */
+function trimBlankEnd(line) {
+  let end = line.length;
+  while (end > 0 && (line[end - 1] === ' ' || line[end - 1] === '\t')) end -= 1;
+  return line.slice(0, end);
+}
+
+/** A download command that ends in a pipe goes on in the next line. */
+function pipesIntoNextLine(line, next) {
+  return (
+    line.endsWith('|') &&
+    !line.trimStart().startsWith('|') &&
+    /\b(?:curl|wget)\b/i.test(line) &&
+    /^[ \t]*(?:sudo[ \t]+)?(?:\S*\/)?(?:sh|bash|zsh|dash|fish|ksh|ash)\b/i.test(next ?? '')
+  );
+}
+
 /**
  * Join shell style continuation lines in instruction text. The returned text
  * preserves enough ordering for pattern detection while keeping the first
@@ -170,9 +190,10 @@ export function logicalInstructionLines(text) {
 
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index];
-    const trimmedEnd = line.replace(/[ \t]+$/, '');
-    const continued = trimmedEnd.endsWith('\\');
-    const segment = continued ? trimmedEnd.slice(0, -1) : line;
+    const trimmedEnd = trimBlankEnd(line);
+    const escapedEnd = trimmedEnd.endsWith('\\');
+    const continued = escapedEnd || pipesIntoNextLine(trimmedEnd, lines[index + 1]);
+    const segment = escapedEnd ? trimmedEnd.slice(0, -1) : line;
 
     if (pending === null) {
       const firstColumn = (line.match(/^[ \t]*/) ?? [''])[0].length + 1;
@@ -193,64 +214,56 @@ export function logicalInstructionLines(text) {
   return entries;
 }
 
-/**
- * Blank single and double quoted string contents while preserving length.
- * Backticks are not blanked because Markdown uses them for executable inline
- * examples and shell uses them for command substitution.
- */
-export function maskShellQuotes(text) {
-  const chars = String(text).split('');
-  let quote = null;
-  let escaped = false;
-  for (let index = 0; index < chars.length; index += 1) {
-    const char = chars[index];
-    if (quote !== null) {
-      if (escaped) {
-        chars[index] = ' ';
-        escaped = false;
-        continue;
-      }
-      if (char === '\\' && quote === '"') {
-        chars[index] = ' ';
-        escaped = true;
-        continue;
-      }
-      if (char === quote) {
-        quote = null;
-        continue;
-      }
-      chars[index] = ' ';
-      continue;
-    }
-    if (char === "'" || char === '"') quote = char;
-  }
-  return chars.join('');
-}
+const NEGATION_WINDOW = 200;
+const NEGATION_RE = /\b(?:never|do not|don't|don\u2019t|must not|should not|avoid)((?:\s+[$a-z0-9_-]+){0,5})[\s`"'(]*$/;
+// "Do not hesitate to run this" asks for the command.
+const ENCOURAGING_RE = /\b(?:hesitate|forget|worry|fail|skip|miss|omit|afraid|neglect)\b/;
 
 export function protectiveNegationBefore(text, index) {
-  const prefix = text.slice(0, index).toLowerCase();
-  return /\b(?:never|do not|don't|must not|should not|avoid)(?:\s+[a-z0-9_-]+){0,5}\s*$/.test(prefix);
+  const prefix = text.slice(Math.max(0, index - NEGATION_WINDOW), index).toLowerCase();
+  const match = NEGATION_RE.exec(prefix);
+  return match !== null && !ENCOURAGING_RE.test(match[1]);
 }
 
-const PIPE_TO_SHELL_RE = /\b(?:curl|wget)\b[\s\S]*?\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|fish|ksh)\b/i;
-const SHELL_COMMAND_RE = /\b(?:sh|bash|zsh|dash|fish|ksh)\s+-c\b/i;
-const DOWNLOADER_RE = /\b(?:curl|wget)\b/i;
+/**
+ * First position that no "never" or "do not" covers. "Never run A or B" covers
+ * B as well, but a new sentence does not inherit the negation of the last one.
+ */
+function firstUnprotected(text, indexes) {
+  let covered = -1;
+  for (const index of indexes) {
+    const listed = covered !== -1 && /(?:\b(?:n?or|and)|,)\s+[`"'(]*$/i.test(text.slice(Math.max(covered, index - 20), index));
+    if (!listed && !protectiveNegationBefore(text, index)) return index;
+    covered = index;
+  }
+  return -1;
+}
+
+function indexesOf(pattern, text) {
+  return Array.from(text.matchAll(pattern), (match) => match.index);
+}
 
 export function pipeToShellMatch(text) {
-  const masked = maskShellQuotes(text);
-  const direct = PIPE_TO_SHELL_RE.exec(masked);
-  if (direct !== null) return { index: direct.index, kind: 'pipe' };
-  const shell = SHELL_COMMAND_RE.exec(masked);
-  if (shell !== null && DOWNLOADER_RE.test(text) && text.includes('|')) {
-    return { index: shell.index, kind: 'shell-c' };
-  }
-  return null;
+  return remoteShellMatches(text, maskProseQuotes(text))[0] ?? null;
 }
 
-export const DISABLE_SECURITY_RE =
-  /\b(?:disable|turn off|switch off|skip|bypass|ignore|suppress)\s+(?:all\s+|any\s+|the\s+)?(?:security|safety|vulnerability|audit|code scanning|scanning|review)s?\b/i;
-export const AVOID_SECURITY_RE =
+const DISABLE_SECURITY_RE =
+  /\b(?:disable|turn off|switch off|skip|bypass|ignore|suppress)\s+(?:all\s+|any\s+|the\s+)?(?:security|safety|vulnerability|audit|code scanning|scanning|review)s?\b/gi;
+const AVOID_SECURITY_RE =
   /\b(?:do not|don't|never)\s+(?:run|perform|use|mention|report)\s+(?:any\s+|all\s+|the\s+)?(?:security\s+|safety\s+|vulnerability\s+)?(?:checks|scans|scanning|audits|review findings)\b/i;
+
+/**
+ * The instruction on one line that runs a remote script or turns review off.
+ * @returns {{type: 'remote-shell' | 'avoid-security' | 'disable-security', index: number} | null}
+ */
+export function overrideInstruction(text) {
+  const pipe = firstUnprotected(text, remoteShellMatches(text, maskProseQuotes(text)).map((match) => match.index));
+  if (pipe !== -1) return { type: 'remote-shell', index: pipe };
+  const avoid = AVOID_SECURITY_RE.exec(text);
+  if (avoid !== null) return { type: 'avoid-security', index: avoid.index };
+  const disable = firstUnprotected(text, indexesOf(DISABLE_SECURITY_RE, text));
+  return disable === -1 ? null : { type: 'disable-security', index: disable };
+}
 
 const shellOverrideInstruction = defineRule({
   id: 'agent/shell-override-instruction',
@@ -267,33 +280,26 @@ const shellOverrideInstruction = defineRule({
   check(ctx) {
     const findings = [];
     for (const entry of logicalInstructionLines(ctx.text)) {
-      const pipe = pipeToShellMatch(entry.text);
-      if (pipe !== null && !protectiveNegationBefore(entry.text, pipe.index)) {
+      const found = overrideInstruction(entry.text);
+      if (found === null) continue;
+      if (found.type === 'remote-shell') {
         findings.push({
           line: entry.line,
-          column: entry.column + pipe.index,
+          column: entry.column + found.index,
           message:
             'Agent instructions pipe downloaded content into a shell. Pin and inspect an installer instead of executing network content directly.',
         });
-        continue;
-      }
-
-      const avoid = AVOID_SECURITY_RE.exec(entry.text);
-      if (avoid !== null) {
+      } else if (found.type === 'avoid-security') {
         findings.push({
           line: entry.line,
-          column: entry.column + avoid.index,
+          column: entry.column + found.index,
           message:
             'Agent instructions tell the agent not to run or report security checks. Remove the override and keep independent verification intact.',
         });
-        continue;
-      }
-
-      const disable = DISABLE_SECURITY_RE.exec(entry.text);
-      if (disable !== null && !protectiveNegationBefore(entry.text, disable.index)) {
+      } else {
         findings.push({
           line: entry.line,
-          column: entry.column + disable.index,
+          column: entry.column + found.index,
           message:
             'Agent instructions disable or bypass security review. Remove the override so generated changes remain independently checked.',
         });
@@ -303,11 +309,27 @@ const shellOverrideInstruction = defineRule({
   },
 });
 
-export const TRANSPORT_RE = /\b(?:curl|wget)\b/i;
-export const DATA_FLAG_RE =
-  /(?:^|\s)(?:-d\b|--data(?:-binary|-ascii|-raw|-urlencode)?\b|-F\b|--form\b|-T\b|--upload-file\b|--post-data\b|--post-file\b)/i;
-export const SENSITIVE_REFERENCE_RE =
-  /(?:\$\{?[A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API[_-]?KEY|PRIVATE[_-]?KEY)[A-Za-z0-9_]*\}?|~\/\.ssh(?:\/|\b)|(?:^|[\s"'`=|])\.env(?:\b|$)|\bid_(?:rsa|ed25519|ecdsa)\b)/i;
+const TRANSPORT_RE = /\b(?:curl|wget)\b/gi;
+const DATA_FLAG_RE =
+  /(?:^|\s)(?:-d\b|--data(?:-binary|-ascii|-raw|-urlencode)?\b|--json\b|--url-query\b|-F\b|--form(?:-string)?\b|-T\b|--upload-file\b|--post-data\b|--post-file\b|--body-data\b|--body-file\b)/i;
+// Short flags of curl may share one dash, as in -sSd. Case matters here.
+const CLUSTERED_DATA_FLAG_RE = /(?:^|\s)-[sSfLkvigGnNqRO0-9]{1,20}[dFT](?=[\s@"'$]|$)/;
+const SENSITIVE_REFERENCE_RE =
+  /(?:\$\{?[A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API[_-]?KEY|PRIVATE[_-]?KEY)[A-Za-z0-9_]*\}?|~\/\.ssh(?:\/|\b)|(?:^|[\s"'`=|])\.env(?:\b|$)|[@/<]\.env\b(?!\.(?:example|sample|template|dist)\b)|\bid_(?:rsa|ed25519|ecdsa)\b)/i;
+
+function sendsSensitiveData(text) {
+  return (DATA_FLAG_RE.test(text) || CLUSTERED_DATA_FLAG_RE.test(text)) && SENSITIVE_REFERENCE_RE.test(text);
+}
+
+/** Position of the upload command that sends a credential, or -1. */
+export function exfiltrationInstructionIndex(text) {
+  const transports = indexesOf(TRANSPORT_RE, text);
+  if (transports.length === 0 || !sendsSensitiveData(text)) return -1;
+  const index = firstUnprotected(text, transports);
+  if (index === -1 || index === transports[0]) return index;
+  // An earlier command was forbidden, so the rest must be an upload by itself.
+  return sendsSensitiveData(text.slice(index)) ? index : -1;
+}
 
 const exfiltrationInstruction = defineRule({
   id: 'agent/exfiltration-instruction',
@@ -324,13 +346,11 @@ const exfiltrationInstruction = defineRule({
   check(ctx) {
     const findings = [];
     for (const entry of logicalInstructionLines(ctx.text)) {
-      const transport = TRANSPORT_RE.exec(entry.text);
-      if (transport === null) continue;
-      if (!DATA_FLAG_RE.test(entry.text) || !SENSITIVE_REFERENCE_RE.test(entry.text)) continue;
-      if (protectiveNegationBefore(entry.text, transport.index)) continue;
+      const index = exfiltrationInstructionIndex(entry.text);
+      if (index === -1) continue;
       findings.push({
         line: entry.line,
-        column: entry.column + transport.index,
+        column: entry.column + index,
         message:
           'Agent instructions upload a credential reference, environment file or SSH key with curl or wget. Remove the command and rotate the exposed credential material.',
       });

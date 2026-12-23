@@ -8,79 +8,138 @@
 import { defineRule } from '../rule-api.mjs';
 import {
   findTokenMatches,
+  getMcpServers,
   isMcpConfigFile,
   looksLikePlaceholderLine,
+  placeholderContext,
   positionAt,
+  tryParseJson,
 } from './helpers.mjs';
+import { collectMcpCredentials } from './mcp-credentials.mjs';
 
 const DOCS = 'docs/rules.md#';
 const JS_GLOBS = ['**/*.js', '**/*.mjs', '**/*.cjs', '**/*.jsx', '**/*.ts', '**/*.tsx'];
 const MARKUP_GLOBS = ['**/*.html', '**/*.htm', '**/*.vue', '**/*.svelte'];
 
+const REGEX_BEFORE = new Set(['(', ',', '=', ':', '[', '!', '&', '|', '?', '{', ';', '+', '-', '*', '%', '~', '^']);
+const REGEX_KEYWORD = /(?:^|[^\w$.])(?:return|typeof|case|in|of|delete|void|throw|new|else|do|await|yield)$/;
+
+/** End of a regular expression literal that starts at `start`, or -1. */
+function regexLiteralEnd(text, start) {
+  let previous = start - 1;
+  while (previous >= 0 && (text[previous] === ' ' || text[previous] === '\t')) previous -= 1;
+  const lineStart = previous < 0 || text[previous] === '\n';
+  if (!lineStart && !REGEX_BEFORE.has(text[previous]) && !REGEX_KEYWORD.test(text.slice(Math.max(0, previous - 11), previous + 1))) return -1;
+  let inClass = false;
+  for (let index = start + 1; index < text.length && index - start < 2000; index += 1) {
+    const char = text[index];
+    if (char === '\n') return -1;
+    if (char === '\\') index += 1;
+    else if (char === '[') inClass = true;
+    else if (char === ']') inClass = false;
+    else if (char === '/' && !inClass) return index + 1;
+  }
+  return -1;
+}
+
 /**
  * Blank out JavaScript comments while preserving every character offset and
  * newline, so reported positions still match the original source. String
- * contents are preserved unless `strings` is true.
+ * contents are preserved unless `strings` is true. The code inside
+ * a template placeholder is code, and a quote inside a regular expression
+ * does not open a string.
  */
 export function maskJsSource(text, options = {}) {
   const maskStrings = options.strings === true;
-  const chars = text.split('');
+  const out = [];
+  let copied = 0;
+  // One entry per open template placeholder: its unclosed "{" count.
+  const placeholders = [];
   let index = 0;
 
-  while (index < chars.length) {
-    const char = chars[index];
-    const next = chars[index + 1];
+  function blank(from, to) {
+    if (to <= from) return;
+    out.push(text.slice(copied, from), text.slice(from, to).replace(/[^\n]/g, ' '));
+    copied = to;
+  }
 
-    if (char === '/' && next === '/') {
-      while (index < chars.length && chars[index] !== '\n') {
-        chars[index] = ' ';
-        index += 1;
-      }
-      continue;
-    }
-
-    if (char === '/' && next === '*') {
-      chars[index] = ' ';
-      chars[index + 1] = ' ';
-      index += 2;
-      while (index < chars.length && !(chars[index] === '*' && chars[index + 1] === '/')) {
-        if (chars[index] !== '\n') chars[index] = ' ';
-        index += 1;
-      }
-      if (index < chars.length) {
-        chars[index] = ' ';
-        chars[index + 1] = ' ';
+  /** Read template text up to the closing backtick or the next placeholder. */
+  function readTemplate() {
+    const start = index;
+    while (index < text.length) {
+      const char = text[index];
+      if (char === '\\') {
         index += 2;
+        continue;
       }
-      continue;
-    }
-
-    if (char === '"' || char === "'" || char === '`') {
-      const quote = char;
+      if (char === '`') break;
+      if (char === '$' && text[index + 1] === '{') {
+        if (maskStrings) blank(start, index);
+        index += 2;
+        placeholders.push(0);
+        return;
+      }
       index += 1;
-      while (index < chars.length) {
-        if (chars[index] === '\\') {
-          if (maskStrings && chars[index] !== '\n') chars[index] = ' ';
-          index += 1;
-          if (index < chars.length && maskStrings && chars[index] !== '\n') chars[index] = ' ';
-          index += 1;
-          continue;
-        }
-        if (chars[index] === quote) {
-          index += 1;
-          break;
-        }
-        if (quote !== '`' && chars[index] === '\n') break;
-        if (maskStrings && chars[index] !== '\n') chars[index] = ' ';
-        index += 1;
+    }
+    index = Math.min(index, text.length);
+    if (maskStrings) blank(start, index);
+    index += 1;
+  }
+
+  while (index < text.length) {
+    const char = text[index];
+
+    if (char === '/') {
+      const next = text[index + 1];
+      if (next === '/') {
+        let end = text.indexOf('\n', index);
+        if (end === -1) end = text.length;
+        blank(index, end);
+        index = end;
+        continue;
       }
+      if (next === '*') {
+        const close = text.indexOf('*/', index + 2);
+        const end = close === -1 ? text.length : close + 2;
+        blank(index, end);
+        index = end;
+        continue;
+      }
+      const end = regexLiteralEnd(text, index);
+      if (end !== -1) {
+        if (maskStrings) blank(index + 1, end - 1);
+        index = end;
+        continue;
+      }
+    } else if (char === '"' || char === "'") {
+      const start = index + 1;
+      index = start;
+      while (index < text.length && text[index] !== char && text[index] !== '\n') index += text[index] === '\\' ? 2 : 1;
+      index = Math.min(index, text.length);
+      if (maskStrings) blank(start, index);
+      if (text[index] === char) index += 1;
       continue;
+    } else if (char === '`') {
+      index += 1;
+      readTemplate();
+      continue;
+    } else if (placeholders.length > 0 && char === '{') {
+      placeholders[placeholders.length - 1] += 1;
+    } else if (placeholders.length > 0 && char === '}') {
+      if (placeholders[placeholders.length - 1] === 0) {
+        placeholders.pop();
+        index += 1;
+        readTemplate();
+        continue;
+      }
+      placeholders[placeholders.length - 1] -= 1;
     }
 
     index += 1;
   }
 
-  return chars.join('');
+  out.push(text.slice(copied));
+  return out.join('');
 }
 
 /**
@@ -110,6 +169,13 @@ function isMarkupFile(file) {
   return /\.(?:html?|vue|svelte)$/i.test(file.name ?? '');
 }
 
+/** Values that mcp/plaintext-secret already reports. */
+function mcpCredentialValues(text) {
+  const parsed = tryParseJson(text);
+  if (!parsed.ok) return [];
+  return [...new Set(getMcpServers(parsed.root).flatMap((server) => collectMcpCredentials(server).map((entry) => entry.value)))];
+}
+
 const hardcodedToken = defineRule({
   id: 'repo/hardcoded-token',
   title: 'Vendor credential pattern is committed to the repository',
@@ -120,17 +186,18 @@ const hardcodedToken = defineRule({
   rationale:
     'Credential shaped strings in tracked files are harvested by scanners and bots within minutes of a push. Git history keeps the value even after a later commit deletes it.',
   fix: 'Move the credential to a secret manager or CI secret, remove it from the file, and rotate it. Rewriting history is required if the repository is public.',
-  match: (file) => !isMcpConfigFile(file),
+  // The text behind a link is reported once, under its own name.
+  match: (file) => file.linkTarget === undefined,
   check(ctx) {
-    const lines = ctx.lines;
     const findings = [];
     const matches = findTokenMatches(ctx.text);
+    const reported = matches.length > 0 && isMcpConfigFile(ctx.file) ? mcpCredentialValues(ctx.text) : [];
 
     for (const match of matches) {
       if (findings.length >= 50) break;
+      if (reported.some((value) => value.includes(match.value))) continue;
+      if (looksLikePlaceholderLine(placeholderContext(ctx.text, match.index, match.value.length))) continue;
       const { line, column } = positionAt(ctx.text, match.index);
-      const lineText = lines[line - 1] ?? '';
-      if (looksLikePlaceholderLine(lineText)) continue;
       findings.push({
         line,
         column,
@@ -241,7 +308,7 @@ const dangerousHtmlSink = defineRule({
  * Return the text of the first argument of a call, starting at its opening
  * parenthesis. Quotes and nested parentheses are respected.
  */
-export function readCallArgument(text, openParenIndex) {
+export function readCallArgument(text, openParenIndex, onRead = () => {}) {
   const start = openParenIndex + 1;
   let depth = 0;
   let quote = null;
@@ -263,12 +330,19 @@ export function readCallArgument(text, openParenIndex) {
     if (char === '(') depth += 1;
     else if (char === ')') {
       depth -= 1;
-      if (depth === 0) return text.slice(start, index);
+      if (depth === 0) {
+        onRead(index - start);
+        return text.slice(start, index);
+      }
     }
   }
 
+  onRead(text.length - start);
   return text.slice(start, Math.min(text.length, start + 500));
 }
+
+// Calls can be nested, so reading every argument in full is quadratic.
+const MAX_ARGUMENT_CHARACTERS = 20_000_000;
 
 const childProcessInjection = defineRule({
   id: 'repo/child-process-injection',
@@ -288,9 +362,16 @@ const childProcessInjection = defineRule({
     const regex = /\b(?:exec|execSync)\s*\(/g;
     let match = regex.exec(masked);
 
+    let scanned = 0;
     while (match !== null) {
-      const openParen = masked.indexOf('(', match.index);
-      const argument = readCallArgument(masked, openParen);
+      const openParen = regex.lastIndex - 1;
+      if (scanned > MAX_ARGUMENT_CHARACTERS) {
+        ctx.diagnostic?.('call-scan-work-limit', `${ctx.path}: too many nested exec calls; later calls were not checked`);
+        break;
+      }
+      const argument = readCallArgument(masked, openParen, (length) => {
+        scanned += length;
+      });
       const hasInterpolatedTemplate = /`[^`]*\$\{/.test(argument);
       const hasConcatenation = /\+\s*[A-Za-z_$(`'"]/.test(argument);
       if (hasInterpolatedTemplate || hasConcatenation) {
