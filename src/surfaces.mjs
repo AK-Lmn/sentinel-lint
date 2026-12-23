@@ -10,7 +10,7 @@ const MCP_NAMES = new Set(['mcp.json', '.mcp.json', 'claude_desktop_config.json'
 
 /**
  * @param {string} filePath Repository relative path with forward slashes.
- * @returns {'actions' | 'agent' | 'container' | 'compose' | 'mcp' | 'package' | null}
+ * @returns {'actions' | 'agent' | 'container' | 'compose' | 'mcp' | 'package' | 'kubernetes' | null}
  */
 export function securitySurface(filePath) {
   const normalized = String(filePath).toLowerCase();
@@ -21,6 +21,7 @@ export function securitySurface(filePath) {
   if (name === 'dockerfile' || name.startsWith('dockerfile.') || name.endsWith('.dockerfile')) return 'container';
   if (yaml && name.includes('compose')) return 'compose';
   if (MCP_NAMES.has(name)) return 'mcp';
-  if (name === 'package.json') return 'package';
+  if (name === 'package.json' || name === '.npmrc') return 'package';
+  if (yaml && /(?:^|\/)(?:k8s|manifests|deploy|charts)\//.test(normalized)) return 'kubernetes';
   return null;
 }

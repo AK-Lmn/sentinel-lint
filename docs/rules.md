@@ -398,6 +398,33 @@ so write access is effectively host root. A target path that happens to be
 `/var/run/docker.sock` without the host socket as source is not enough for a
 finding.
 
+## k8s/privileged-container
+
+- Severity: critical
+- CWE: CWE-250
+- Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
+
+Reports `privileged: true` inside a `securityContext`, and a `--privileged` flag
+in a `command` or `args` list. A privileged container can take over its node.
+
+```yaml
+# finding
+securityContext:
+  privileged: true
+
+# safe
+securityContext:
+  privileged: false
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop: [ALL]
+```
+
+The rule reads literal values line by line. It does not render Helm templates,
+so `privileged: {{ .Values.privileged }}` is not reported, and it does not
+follow a `securityContext` written as a flow mapping over several lines. Text in
+block scalars outside `command` and `args`, such as ConfigMap data, is ignored.
+
 ## mcp/cross-server-toxic-flow
 
 - Severity: error
@@ -717,6 +744,31 @@ instead of a registry semver version.
 
 Pin an exact registry version backed by a lockfile with integrity hashes so
 upstream branch or tarball changes cannot alter builds silently.
+
+## supply-chain/npmrc-strict-ssl-off
+
+- Severity: error
+- CWE: CWE-319
+- Files: `**/.npmrc`
+
+Reports `strict-ssl=false` and any `registry` or `@scope:registry` value that is
+not an `https://` URL. Either one lets someone on the network path replace the
+packages npm installs.
+
+```ini
+# finding
+strict-ssl=false
+registry=http://registry.example.com/
+
+# safe
+registry=https://registry.example.com/
+cafile=./certs/internal-ca.pem
+```
+
+Comments are ignored. A registry value that starts with an environment
+reference such as `${NPM_REGISTRY}` is not reported, because its value is not in
+the file. Registry URLs are never repeated in the message, since they can hold
+credentials.
 
 ## Adding a rule
 

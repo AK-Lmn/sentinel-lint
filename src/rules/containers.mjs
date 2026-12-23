@@ -12,6 +12,7 @@ import {
   parseImageReference,
 } from '../image-ref.mjs';
 import { maskShellQuotes, remoteShellMatches } from './remote-shell.mjs';
+import { YAML_TRUE_WORDS, readYamlFile } from './yaml-file.mjs';
 import { readYaml, resolveNode, scalarNode, scalarOffset, visitEntries } from './yaml-reader.mjs';
 
 const DOCS = 'docs/rules.md#';
@@ -549,27 +550,9 @@ function composeValue(node) {
   return withDefaults(scalarNode(node)?.value ?? '').trim();
 }
 
-const composeFiles = new WeakMap();
-
-function readCompose(ctx) {
-  let yaml = composeFiles.get(ctx.file);
-  if (yaml === undefined) {
-    yaml = readYaml(ctx.text);
-    composeFiles.set(ctx.file, yaml);
-  }
-  if (yaml.truncated) {
-    ctx.diagnostic?.('yaml-work-limit', `${ctx.path}: YAML reader limit reached; later content was not analyzed`);
-  }
-  if (yaml.errors.length > 0) {
-    const [error] = yaml.errors;
-    ctx.diagnostic?.('yaml-syntax', `${ctx.path}: not valid YAML at line ${error.line}, column ${error.column}: ${error.message}; the rest was still read`);
-  }
-  return yaml;
-}
-
 /** Entries named `name` whose value passes the test, at the position of the key. */
 function composeSettings(ctx, name, accepts) {
-  const yaml = readCompose(ctx);
+  const yaml = readYamlFile(ctx);
   const found = [];
   visitEntries(yaml, (entry) => {
     if (scalarNode(entry.key)?.value.toLowerCase() !== name || !accepts(composeValue(entry.value).toLowerCase())) return;
@@ -577,9 +560,6 @@ function composeSettings(ctx, name, accepts) {
   });
   return found;
 }
-
-// Compose turns the YAML 1.1 words into booleans as well.
-const TRUE_WORDS = new Set(['true', 'yes', 'on', 'y']);
 
 const privilegedMode = defineRule({
   id: 'container/privileged-mode',
@@ -594,7 +574,7 @@ const privilegedMode = defineRule({
   fix: 'Remove privileged: true and grant only the specific capability or device the service needs, after confirming no narrower runtime or host integration exists.',
   match: isComposeFile,
   check(ctx) {
-    return composeSettings(ctx, 'privileged', (value) => TRUE_WORDS.has(value)).map((position) => ({
+    return composeSettings(ctx, 'privileged', (value) => YAML_TRUE_WORDS.has(value)).map((position) => ({
       ...position,
       message:
         'This Compose service sets privileged: true. Remove it or replace it with the smallest specific capability the workload requires.',
@@ -667,7 +647,7 @@ const dockerSocketMount = defineRule({
   fix: 'Remove the socket mount. Use a remote, least privilege API proxy or a tightly scoped external job when container orchestration is truly required.',
   match: isComposeFile,
   check(ctx) {
-    const yaml = readCompose(ctx);
+    const yaml = readYamlFile(ctx);
     const findings = [];
     const seen = new Set();
     visitEntries(yaml, (entry) => {
