@@ -66,7 +66,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: draarivpatel-ui/sentinel-lint@v0.5.0
+      - uses: draarivpatel-ui/sentinel-lint@v0.5.1
         with:
           fail-on: high
 ```
@@ -156,6 +156,9 @@ with a [plugin](docs/plugins.md).
 - **Contained.** Built-in rules receive text and never open files. One broken
   rule becomes a diagnostic and the scan continues. Plugins are ordinary code
   and are not sandboxed.
+- **Honest.** Workflows, Dockerfiles, agent and MCP files are read first. When
+  a file or a rule could not be checked, the scan says so and exits with code 4
+  instead of passing.
 - **Tested.** 852 tests run on Linux and Windows with Node.js 18, 20, 22 and 24.
 
 The rules are high precision heuristics, not proof of safety. One rule links

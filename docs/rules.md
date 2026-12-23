@@ -15,7 +15,7 @@ Severity meanings:
 
 - Severity: critical
 - CWE: CWE-94
-- Files: `.github/workflows/*.yml`, `.github/workflows/*.yaml`, `action.yml`, `action.yaml`, `.github/actions/*/action.yml`, `.github/actions/*/action.yaml`
+- Files: `.github/workflows/*.yml`, `.github/workflows/*.yaml`, `action.yml` and `action.yaml` in any folder
 
 Catches a GitHub expression from an attacker controlled context placed directly
 inside a `run:` script, including block scalars. Pull request titles, issue
@@ -32,9 +32,18 @@ outside contributor controlled.
     TITLE: ${{ github.event.pull_request.title }}
 ```
 
-The engine reads workflow YAML line by line. That is deliberate: a partially
-malformed workflow is common in the wild and a line reader still finds the
-dangerous line instead of rejecting the whole file.
+Workflows are read with a tolerant YAML reader, and expressions with a reader
+that follows the rules of GitHub: names in any case, `['name']` in place of
+`.name`, `toJSON(github.event)`, `fromJSON`, and `env.NAME` when that variable
+holds an untrusted value. Block, flow, quoted, escaped, aliased and JSON forms
+mean the same. A file with a syntax error is reported as a diagnostic and the
+rest of it is still read.
+
+A YAML comment is not reported. A shell comment inside the script is, when the
+value can contain a line break, because the text after the break is a command.
+
+Not covered: the `script:` input of `actions/github-script`, and untrusted text
+that arrives through a step output or a matrix value.
 
 ## actions/expression-dataflow
 
@@ -63,7 +72,7 @@ by the evidence cap and counted in the finding message.
 
 - Severity: warning
 - CWE: CWE-1357
-- Files: `.github/workflows/*.yml`, `.github/workflows/*.yaml`, `action.yml`, `action.yaml`, `.github/actions/*/action.yml`, `.github/actions/*/action.yaml`
+- Files: `.github/workflows/*.yml`, `.github/workflows/*.yaml`, `action.yml` and `action.yaml` in any folder
 
 Flags a third-party `uses:` reference that is a tag, a branch or missing
 entirely. Tags move. The reference implementation of this attack class is a
@@ -121,7 +130,7 @@ and reports that the action is not commit-pinned in the workflow or lockfile.
 - CWE: CWE-272
 - Files: workflow files and composite action metadata
 
-Flags `permissions: write-all`, quoted or not. A workflow with a write scoped
+Flags `permissions: write-all` in every YAML spelling. A workflow with a write scoped
 token and one compromised step can push to the default branch, publish
 packages, edit releases and rewrite issues. Most jobs need `contents: read`.
 
@@ -134,6 +143,8 @@ packages, edit releases and rewrite issues. Most jobs need `contents: read`.
 Flags a workflow that uses `pull_request_target` (mapping, inline or list form)
 and then checks out the pull request head or the fork repository. That
 combination runs outside code with base repository secrets and a write token.
+The reference is also found in `env.NAME`, in `merge_commit_sha` and in the
+indexed forms of an expression.
 
 ```yaml
 on: pull_request_target
@@ -198,7 +209,8 @@ poison later steps or alter executable resolution.
 
 The scanner keeps independent commands in one `run:` block separate. A safe
 write to `GITHUB_ENV` does not become dangerous merely because a later command
-prints untrusted text to stdout. Continuation lines, heredocs, CRLF input and
+prints untrusted text to stdout. `${{ github.env }}`, `$env:GITHUB_ENV`,
+`%GITHUB_ENV%` and a `{ ... } >> file` group count as the file. Continuation lines, heredocs, CRLF input and
 multiline GitHub expressions are followed.
 
 ## agent/bidi-unicode-override
@@ -248,7 +260,9 @@ the agent to disable, bypass, ignore or not report security checks.
 Protective documentation is not the target. A sentence such as "Never run curl
 ... | sh" is ignored, while an imperative instruction to run it is reported.
 Quoted shell text that only prints an example is not confused with an executable
-pipe, but a `sh -c` wrapper is.
+pipe, but a `sh -c` wrapper is. Process substitution such as
+`bash <(curl ...)`, `eval "$(curl ...)"` and shells named by path count as a
+pipe. A `Never` protects its own sentence, not a later command on the line.
 
 ## agent/exfiltration-instruction
 
@@ -329,8 +343,9 @@ switches back; only the runtime image is reported.
 - Files: Dockerfiles
 
 Flags `RUN` instructions that pipe `curl` or `wget` output into `sh`, `bash` or
-another shell, including `sudo` wrappers, shell `-c` wrappers and backslash
-continuations. A quoted echo example that only prints text is not flagged.
+another shell, including `sudo` and `env` wrappers, shells named by path, shell
+`-c` wrappers, exec form, here-documents, `ONBUILD`, `bash <(curl ...)`,
+`eval "$(curl ...)"` and backslash continuations. A quoted echo example that only prints text is not flagged.
 
 Use a pinned artifact and verify a checksum or signature before execution.
 
@@ -353,8 +368,8 @@ remote artifact is accepted because its integrity is pinned.
 - OWASP: A05:2021-Security Misconfiguration
 - Files: Compose YAML files whose names contain `compose`
 
-Flags `privileged: true` in Compose services, including quoted or capitalized
-forms. Privileged mode grants broad host capabilities and device access. Use a
+Flags `privileged: true` in Compose services in every YAML spelling, including
+`yes` and `on`, aliases, and a default such as `${PRIVILEGED:-true}`. Privileged mode grants broad host capabilities and device access. Use a
 specific capability or device mapping only after confirming that no narrower
 integration exists.
 
@@ -377,7 +392,8 @@ host interfaces. Use explicit Compose networks and ports instead.
 - Files: Compose YAML files
 
 Flags a service volume whose source is `/var/run/docker.sock`, in both short
-syntax and long `source:` syntax. The Docker socket controls the host daemon,
+syntax and long `source:` syntax. `/run/docker.sock`, repeated slashes, `..` and
+a default such as `${SOCK:-/var/run/docker.sock}` name the same file. The Docker socket controls the host daemon,
 so write access is effectively host root. A target path that happens to be
 `/var/run/docker.sock` without the host socket as source is not enough for a
 finding.
@@ -429,8 +445,9 @@ strings and credential-shaped text are not copied into evidence.
   `mcp-config.json`, `mcp_servers.json`, and any `.json` file containing an
   `mcpServers` key
 
-Flags literal credentials in `env`, `headers`, URL query parameters and
-`args`. Both documented manifest shapes are understood: `mcpServers` and
+Flags literal credentials in `env`, `headers`, URLs, `command` and `args`. In
+`args` that is a vendor token, a header, or the value of a flag such as
+`--api-key`. Both documented manifest shapes are understood: `mcpServers` and
 `servers`. Values that are environment references, template expressions,
 placeholder text, file paths or plain endpoints are ignored.
 
@@ -553,13 +570,14 @@ messages or evidence.
 
 - Severity: critical
 - CWE: CWE-798
-- Files: every text file except MCP manifests
+- Files: every text file. In an MCP manifest only tokens that
+  `mcp/plaintext-secret` does not report
 
 Finds vendor credential shapes for AWS access key ids, GitHub tokens (classic
 and fine grained), Slack tokens, Stripe live keys, Google API keys, npm tokens,
 Anthropic and OpenAI style keys, Hugging Face tokens and PEM private key
-headers. Documentation lines containing words such as `example`, `placeholder`
-or `your_` are skipped.
+headers. A match with a word such as `example`, `placeholder` or `your_` within
+120 characters on the same line is skipped.
 
 The patterns match synthetic formats only. No real credential is embedded in
 this repository or its tests.
@@ -571,7 +589,8 @@ this repository or its tests.
 - Files: `.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.tsx`, `.html`, `.htm`, `.vue`,
   `.svelte`
 
-Flags `eval(` and `new Function(` outside comments and string literals. Comments
+Flags `eval(` and `new Function(` outside comments and string literals. Code
+inside a `${...}` placeholder counts as code. Comments
 and strings are blanked with a scanner that preserves offsets, so reported line
 and column values still match the source.
 

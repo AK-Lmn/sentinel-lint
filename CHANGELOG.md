@@ -4,6 +4,40 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-23
+
+A security release. Update if you use sentinel-lint to block pull requests.
+
+### Security
+
+- `actions/script-injection` and the other Actions rules missed the same value in another spelling: `github.event.comment['body']`, names in another case, `toJSON(github.event)`, `env.NAME` with an untrusted value, flow and JSON steps, escaped keys, aliases, plain text over several lines, and an expression after the text `'}}'`. Workflows and expressions now go through one reader that follows the YAML and expression rules.
+- `container/curl-pipe-shell`, `container/privileged-mode`, `container/docker-socket-mount` and `container/host-network` missed exec form, here-documents, `bash <(curl ...)`, shells named by path, `privileged: yes`, flow and aliased settings, `/run/docker.sock` and defaults such as `${SOCK:-/var/run/docker.sock}`.
+- `agent/shell-override-instruction` and `agent/exfiltration-instruction` missed a command after an apostrophe, after "do not hesitate to", after an earlier forbidden command on the line, and uploads written as `-d@.env` or `--json`.
+- `mcp/plaintext-secret` and `repo/hardcoded-token` missed a repeated `env` key, a password in a URL, a value after `--api-key`, tokens elsewhere in an MCP manifest, and tokens on a long line that also holds the word `example`.
+- A repository with more than 20,000 files could pass with its workflows unread. Workflows, Dockerfiles, agent and MCP files are now read first.
+- Composite actions in folders such as `.github/actions/build` were skipped, and so were actions outside `.github/actions`.
+- Scanning `.github`, `.github/workflows` or one workflow file by path ran no Actions rules.
+- Files in UTF-16 or with one NUL byte, and a `CLAUDE.md` that is a link to another file in the repository, were skipped without a word.
+- Crafted files could keep the scanner busy for minutes.
+- A file name, a configuration key or an MCP server name could write a workflow command into a CI log, or a link into the step summary.
+
+### Changed
+
+- **New exit code 4.** A scan that could not check everything no longer passes. The Action fails the step, prints the reasons and sets the new output `scan-complete`. See [incomplete scans](docs/configuration.md#incomplete-scans).
+- JSON reports have `summary.complete` and `incomplete`. SARIF reports set `executionSuccessful` to `false` for an incomplete scan. `scan()` returns `complete` and `incomplete`.
+- A repeated JSON key resolves to the last entry, as in `JSON.parse`.
+- A path below `.github` is reported relative to the repository, for example `.github/workflows/ci.yml`.
+
+### Added
+
+- `getMembers` returns every entry of a repeated JSON key.
+
+### Upgrade impact
+
+- Expect new findings where an unsafe setting was written in one of the forms above.
+- A repository with more than `maxFiles` files, or with a workflow, Dockerfile, agent or MCP file above `maxFileSize`, now exits with 4 until you raise the limit or exclude the path. `--fail-on off` and `fail-on: none` still never fail after a scan.
+- An unsafe expression in a YAML comment is no longer reported, because GitHub never runs it.
+
 ## [0.5.0] - 2026-12-20
 
 ### Added

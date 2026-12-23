@@ -55,11 +55,37 @@ itself to `off` remains the broad opt out.
 | 1 | At least one finding reached the fail threshold |
 | 2 | Usage error, missing path or invalid configuration |
 | 3 | Unexpected internal error |
+| 4 | No finding reached the threshold, but the scan is incomplete |
 
 By default the threshold is `warning`. `--fail-on critical` makes the command
 advisory for errors but blocking for critical findings, and with
-`--fail-on off` findings never fail the command. Usage and internal errors still
-do.
+`--fail-on off` neither findings nor an incomplete scan fail the command. Usage
+and internal errors still do.
+
+## Incomplete scans
+
+A scan is incomplete when a finding could be missing:
+
+- more than `maxFiles` files, or folders deeper than 32 levels
+- a file or folder that cannot be read
+- a workflow, action, Dockerfile, Compose file, agent instruction file, MCP
+  manifest or `package.json` that is larger than `maxFileSize`
+- one of those names as a symbolic link to a file that the scan did not read
+- a rule that failed, or a file that is too large or too deeply nested for a rule
+
+The reports name every reason, `summary.complete` is `false` in JSON and
+`executionSuccessful` is `false` in SARIF. To get a complete scan, raise the
+limit or put paths that you do not want to check into `exclude`. Files that
+are excluded, binary files and other large files do not make a scan incomplete.
+
+Security relevant files are read before all others, so `maxFiles` never hides
+them behind ordinary files. Folders such as `node_modules`, `dist`, `build` and
+`vendor` are skipped, except below `.github`, where only `.git` and
+`node_modules` are.
+
+A symbolic link is never followed. When `CLAUDE.md` or another file in the list
+above is a link to a file that the same scan already read, the rules see that
+text under both names.
 
 ## Inline suppression
 
