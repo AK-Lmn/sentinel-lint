@@ -239,8 +239,9 @@ export function readYaml(input, options = {}) {
   const expressionEnd = expressionEnds(text);
   const size = text.length;
   // Text that has to be read a second time after a failed quote or flow
-  // collection. The budget keeps crafted input linear.
-  let retryBudget = size * 2 + 10000;
+  // collection. The budget keeps crafted input linear, and is generous for
+  // files of an ordinary size.
+  let retryBudget = size + 50000;
   let pos = text.charCodeAt(0) === 0xfeff ? 1 : 0;
   let lineStart = pos;
   let depth = 0;

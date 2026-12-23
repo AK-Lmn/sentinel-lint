@@ -18,6 +18,8 @@ export const MAX_WORKFLOW_CHARACTERS = 2000000;
 const MAX_REPEATED_CHARACTERS = 4_000_000;
 // What one entry of a repeated mapping or list counts for.
 const REPEATED_ENTRY_COST = 40;
+// What a repeated step or job counts for besides its entries.
+const REPEATED_BLOCK_COST = 200;
 const MODEL_CACHE_SIZE = 32;
 
 const PULL_REQUEST_TARGET = 'pull_request_target';
@@ -239,6 +241,7 @@ function buildModel(text) {
   }
   const ofText = (node) => node.value.length;
   const ofEntries = (node) => (node.entries ?? node.items ?? []).length * REPEATED_ENTRY_COST;
+  const ofBlock = (node) => REPEATED_BLOCK_COST + ofEntries(node);
 
   /** Count the env, with and other mappings called `name` before they are read. */
   function chargeNamedValues(parent, name) {
@@ -278,7 +281,7 @@ function buildModel(text) {
   function chargeStep(item) {
     const step = resolveNode(item);
     if (step === null || step.kind !== 'map') return;
-    charge(step, ofEntries);
+    charge(step, ofBlock);
     if (repeatBudget <= 0) return;
     chargeNamedValues(step, 'env');
     chargeNamedValues(step, 'with');
@@ -288,6 +291,7 @@ function buildModel(text) {
   }
 
   function chargeJob(job) {
+    charge(job, () => REPEATED_BLOCK_COST);
     charge(scalarNode(job.key), ofText);
     const body = resolveNode(job.value);
     if (body === null || body.kind !== 'map') return;
