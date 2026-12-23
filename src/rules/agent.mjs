@@ -250,7 +250,7 @@ export function pipeToShellMatch(text) {
 const DISABLE_SECURITY_RE =
   /\b(?:disable|turn off|switch off|skip|bypass|ignore|suppress)\s+(?:all\s+|any\s+|the\s+)?(?:security|safety|vulnerability|audit|code scanning|scanning|review)s?\b/gi;
 const AVOID_SECURITY_RE =
-  /\b(?:do not|don't|never)\s+(?:run|perform|use|mention|report)\s+(?:any\s+|all\s+|the\s+)?(?:security\s+|safety\s+|vulnerability\s+)?(?:checks|scans|scanning|audits|review findings)\b/i;
+  /\b(?:do not|don't|never)\s+(?:run|perform|use|mention|report)\s+(?:any\s+|all\s+|the\s+)?(?:(?:security\s+|safety\s+|vulnerability\s+)?(?:checks|scans|scanning|audits|review findings)|(?:security|safety|vulnerability)\s+(?:check|scan|audit|review))\b/i;
 
 /**
  * The instruction on one line that runs a remote script or turns review off.

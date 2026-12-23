@@ -159,7 +159,7 @@ with a [plugin](docs/plugins.md).
 - **Honest.** Workflows, Dockerfiles, agent and MCP files are read first. When
   a file or a rule could not be checked, the scan says so and exits with code 4
   instead of passing.
-- **Tested.** 852 tests run on Linux and Windows with Node.js 18, 20, 22 and 24.
+- **Tested.** 1141 tests run on Linux and Windows with Node.js 18, 20, 22 and 24.
 
 The rules are high precision heuristics, not proof of safety. One rule links
 evidence from several files, but none follow data across files, resolve
