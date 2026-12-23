@@ -57,18 +57,43 @@ function isFlowIndicator(char) {
   return char === ',' || char === '[' || char === ']' || char === '{' || char === '}';
 }
 
-/**
- * End of a GitHub expression that opens at `start` ("${{"), or -1. A single
- * quoted string may hold "}}", so the quotes decide where it ends.
- */
-export function expressionEnd(text, start) {
-  let inString = false;
-  for (let index = start + 3; index < text.length; index += 1) {
-    const char = text[index];
-    if (char === "'") inString = !inString;
-    else if (!inString && char === '}' && text[index + 1] === '}') return index + 2;
+/** Index of the first number in an ascending list that is not below `least`. */
+export function firstAtLeast(numbers, least) {
+  let low = 0;
+  let high = numbers.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (numbers[middle] < least) low = middle + 1;
+    else high = middle;
   }
-  return -1;
+  return low;
+}
+
+/**
+ * Find where the GitHub expressions of a text end. The returned function takes
+ * the offset of a "${{" and gives the offset after its "}}", or -1. A single
+ * quoted string may hold "}}", so the quotes decide where it ends. The text is
+ * read once, so many expressions that never close stay cheap.
+ */
+export function expressionEnds(text) {
+  let quotes = null;
+  let closings = null;
+  return (start) => {
+    if (quotes === null) {
+      quotes = [];
+      // "}}" after an even and after an odd number of quotes.
+      closings = [[], []];
+      for (let index = 0; index < text.length; index += 1) {
+        const char = text[index];
+        if (char === "'") quotes.push(index);
+        else if (char === '}' && text[index + 1] === '}') closings[quotes.length % 2].push(index);
+      }
+    }
+    const from = start + 3;
+    const candidates = closings[firstAtLeast(quotes, from) % 2];
+    const close = candidates[firstAtLeast(candidates, from)];
+    return close === undefined ? -1 : close + 2;
+  };
 }
 
 /** Offset to 1-based line and column lookup. Lines end at "\n", as in git. */
@@ -121,6 +146,23 @@ export function scalarNode(node) {
   return resolved.kind === 'scalar' ? resolved : null;
 }
 
+/**
+ * Text of a scalar in lower case. Aliases can name one long scalar thousands
+ * of times, so the result stays with the node.
+ */
+export function lowerText(node) {
+  if (node === null) return undefined;
+  node.lower ??= node.value.toLowerCase();
+  return node.lower;
+}
+
+/** The same without blanks around it. */
+export function lowerWord(node) {
+  if (node === null) return undefined;
+  node.word ??= lowerText(node).trim();
+  return node.word;
+}
+
 /** Source offset of one decoded character. */
 export function scalarOffset(node, index) {
   const runs = node.runs;
@@ -141,7 +183,7 @@ export function mapEntries(node, name) {
   const map = resolveNode(node);
   if (map === null || map.kind !== 'map') return [];
   const wanted = name.toLowerCase();
-  return map.entries.filter((entry) => scalarNode(entry.key)?.value.toLowerCase() === wanted);
+  return map.entries.filter((entry) => lowerText(scalarNode(entry.key)) === wanted);
 }
 
 /** Visit every mapping entry in the file once, in source order. Aliases are not followed. */
@@ -194,10 +236,11 @@ export function readYaml(input, options = {}) {
   const byName = new Map();
   const errors = [];
   const position = createLineIndex(text);
+  const expressionEnd = expressionEnds(text);
   const size = text.length;
   // Text that has to be read a second time after a failed quote or flow
   // collection. The budget keeps crafted input linear.
-  let retryBudget = size * 4 + 10000;
+  let retryBudget = size * 2 + 10000;
   let pos = text.charCodeAt(0) === 0xfeff ? 1 : 0;
   let lineStart = pos;
   let depth = 0;
@@ -438,7 +481,7 @@ export function readYaml(input, options = {}) {
     while (index < size && !isBreakCode(text.charCodeAt(index))) {
       if (inFlow && text.startsWith('${{', index)) {
         // Not valid YAML, but people write it, and the text is one expression.
-        const end = expressionEnd(text, index);
+        const end = expressionEnd(index);
         if (end !== -1 && end - index < 4096) {
           index = end;
           continue;
@@ -456,16 +499,22 @@ export function readYaml(input, options = {}) {
     return index;
   }
 
-  /** True on a line with the "}}" of an expression that opened earlier in this value. */
-  function closesExpression(start, end) {
-    if (!text.startsWith('}}', pos)) return false;
-    const open = text.lastIndexOf('${{', end);
-    return open >= start && text.lastIndexOf('}}', end) < open;
-  }
-
   function readPlain(parentIndent, inFlow) {
     const start = pos;
     const builder = new TextBuilder();
+    // How far this value was searched for "${{", and whether the last one is open.
+    let searched = start;
+    let open = false;
+    /** True on a line with the "}}" of an expression that opened earlier in this value. */
+    const closesExpression = (until) => {
+      if (!text.startsWith('}}', pos)) return false;
+      const added = text.slice(searched, until);
+      searched = until;
+      const opening = added.lastIndexOf('${{');
+      const closing = added.lastIndexOf('}}');
+      if (opening !== closing) open = opening > closing;
+      return open;
+    };
     let end = plainLineEnd(pos, inFlow, inFlow);
     let textEnd = trimmedEnd(pos, end);
     if (textEnd === start && end < size && !isBreakCode(text.charCodeAt(end))) textEnd = end = start + 1;
@@ -492,7 +541,7 @@ export function readYaml(input, options = {}) {
         atMarker() ||
         text.charCodeAt(pos) === HASH ||
         lineEnd === pos ||
-        (!inFlow && (column <= parentIndent || text.charCodeAt(lineEnd) === COLON) && !closesExpression(start, textEnd));
+        (!inFlow && (column <= parentIndent || text.charCodeAt(lineEnd) === COLON) && !closesExpression(textEnd));
       if (ends) {
         pos = mark;
         lineStart = markLine;

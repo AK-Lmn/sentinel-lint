@@ -9,13 +9,15 @@
  */
 
 import { EMPTY_SCOPE, describeExpression, findExpressions, nestScope } from './expressions.mjs';
-import { mapEntries, readYaml, resolveNode, scalarNode, scalarOffset, visitEntries } from './yaml-reader.mjs';
+import { lowerText, lowerWord, mapEntries, readYaml, resolveNode, scalarNode, scalarOffset, visitEntries } from './yaml-reader.mjs';
 
 export const MAX_WORKFLOW_LINES = 200000;
 export const MAX_WORKFLOW_CHARACTERS = 2000000;
-// An alias runs the same script again in another step. Its env can differ, so
-// every use is analyzed, up to this many characters in one file.
+// An alias uses the same script, env, step or job again. The rest can differ,
+// so every use is analyzed, up to this many characters in one file.
 const MAX_REPEATED_CHARACTERS = 4_000_000;
+// What one entry of a repeated mapping or list counts for.
+const REPEATED_ENTRY_COST = 40;
 const MODEL_CACHE_SIZE = 32;
 
 const PULL_REQUEST_TARGET = 'pull_request_target';
@@ -101,17 +103,28 @@ function readDefaultsShell(node) {
   return null;
 }
 
+/** Labels of one runs-on value. Many jobs can share it, so they stay with the node. */
+function runnerLabels(node) {
+  if (node.labels !== undefined) return node.labels;
+  const labels = new Set();
+  // Aliases can name one node any number of times. It adds its labels once.
+  const visited = new Set();
+  const queue = [node];
+  for (let index = 0; index < queue.length; index += 1) {
+    const value = resolveNode(queue[index]);
+    if (value === null || visited.has(value)) continue;
+    visited.add(value);
+    if (value.kind === 'scalar' && value.value !== '') labels.add(lowerWord(value));
+    else if (value.kind === 'seq') for (const item of value.items) scalarNode(item) !== null && queue.push(item);
+    else if (value.kind === 'map') for (const entry of mapEntries(value, 'labels')) queue.push(entry.value);
+  }
+  node.labels = [...labels];
+  return node.labels;
+}
+
 function readRunsOn(node) {
-  const labels = [];
-  const add = (value) => {
-    const resolved = resolveNode(value);
-    if (resolved === null) return;
-    if (resolved.kind === 'scalar' && resolved.value !== '') labels.push(resolved.value.trim().toLowerCase());
-    else if (resolved.kind === 'seq') resolved.items.forEach((item) => scalarNode(item) !== null && add(item));
-    else if (resolved.kind === 'map') mapEntries(resolved, 'labels').forEach((entry) => add(entry.value));
-  };
-  mapEntries(node, 'runs-on').forEach((entry) => add(entry.value));
-  return labels;
+  const values = mapEntries(node, 'runs-on').map((entry) => resolveNode(entry.value)).filter((value) => value !== null);
+  return values.length === 1 ? runnerLabels(values[0]) : values.flatMap(runnerLabels);
 }
 
 function readRun(yaml, entry) {
@@ -196,7 +209,7 @@ function readTriggers(yaml, node) {
   const found = [];
   const check = (candidate) => {
     const scalar = scalarNode(candidate);
-    if (scalar?.value.trim().toLowerCase() === PULL_REQUEST_TARGET) found.push(yaml.position(firstText(scalar)));
+    if (lowerWord(scalar) === PULL_REQUEST_TARGET) found.push(yaml.position(firstText(scalar)));
   };
   const value = resolveNode(node);
   if (value === null || value.kind === 'scalar') check(node);
@@ -214,7 +227,87 @@ function buildModel(text) {
   // the size of the file instead of by what it asks for.
   let stepBudget = 1000 + Math.ceil(text.length / 4);
   let repeatBudget = MAX_REPEATED_CHARACTERS;
-  const readScripts = new Set();
+  // Everything that was read, with what it costs to read it again.
+  const costs = new Map();
+
+  /** Count a node that an alias repeats. The first use is free. */
+  function charge(node, measure) {
+    if (node === null || node === undefined) return;
+    const cost = costs.get(node);
+    if (cost === undefined) costs.set(node, measure(node));
+    else repeatBudget -= cost;
+  }
+  const ofText = (node) => node.value.length;
+  const ofEntries = (node) => (node.entries ?? node.items ?? []).length * REPEATED_ENTRY_COST;
+
+  /** Count the env, with and other mappings called `name` before they are read. */
+  function chargeNamedValues(parent, name) {
+    for (const entry of mapEntries(parent, name)) {
+      if (repeatBudget <= 0) return;
+      const map = resolveNode(entry.value);
+      if (map === null || map.kind !== 'map') continue;
+      charge(map, () => {
+        let cost = 0;
+        for (const item of map.entries) {
+          cost += REPEATED_ENTRY_COST;
+          for (const node of [scalarNode(item.key), scalarNode(item.value)]) {
+            if (node === null) continue;
+            charge(node, ofText);
+            cost += node.value.length;
+          }
+        }
+        return cost;
+      });
+    }
+  }
+
+  function chargeScalars(parent, name) {
+    for (const entry of mapEntries(parent, name)) charge(scalarNode(entry.value), ofText);
+  }
+
+  function chargeMaps(parent, name) {
+    for (const entry of mapEntries(parent, name)) charge(resolveNode(entry.value), ofEntries);
+  }
+
+  function chargeDefaults(parent) {
+    chargeMaps(parent, 'defaults');
+    if (repeatBudget <= 0) return;
+    for (const defaults of mapEntries(parent, 'defaults')) chargeMaps(defaults.value, 'run');
+  }
+
+  function chargeStep(item) {
+    const step = resolveNode(item);
+    if (step === null || step.kind !== 'map') return;
+    charge(step, ofEntries);
+    if (repeatBudget <= 0) return;
+    chargeNamedValues(step, 'env');
+    chargeNamedValues(step, 'with');
+    chargeScalars(step, 'uses');
+    chargeScalars(step, 'shell');
+    chargeScalars(step, 'run');
+  }
+
+  function chargeJob(job) {
+    charge(scalarNode(job.key), ofText);
+    const body = resolveNode(job.value);
+    if (body === null || body.kind !== 'map') return;
+    charge(body, ofEntries);
+    if (repeatBudget <= 0) return;
+    chargeNamedValues(body, 'env');
+    chargeScalars(body, 'permissions');
+    chargeDefaults(body);
+    chargeMaps(body, 'steps');
+    const runners = mapEntries(body, 'runs-on');
+    // One value keeps its labels. Several are joined for every job.
+    if (runners.length > 1) for (const entry of runners) charge(resolveNode(entry.value), (node) => runnerLabels(node).length * REPEATED_ENTRY_COST);
+  }
+
+  /** True when the file asks for more repeats than are analyzed. */
+  function overBudget() {
+    if (repeatBudget > 0 && stepBudget > 0) return false;
+    limited = true;
+    return true;
+  }
 
   const steps = [];
   const jobs = [];
@@ -227,18 +320,12 @@ function buildModel(text) {
       const list = resolveNode(entry.value);
       if (list === null || list.kind !== 'seq') continue;
       for (const item of list.items) {
-        if (stepBudget <= 0 || repeatBudget <= 0) {
-          limited = true;
-          return;
-        }
+        chargeStep(item);
+        if (overBudget()) return;
         stepBudget -= 1;
         const step = readStep(yaml, item, context);
         if (step === null) continue;
         steps.push(step);
-        for (const node of [...step.runNodes, ...step.githubScripts]) {
-          if (readScripts.has(node)) repeatBudget -= node.value.length;
-          else readScripts.add(node);
-        }
       }
     }
   }
@@ -246,19 +333,34 @@ function buildModel(text) {
   let fileScope = EMPTY_SCOPE;
   for (const root of [...yaml.documents, ...yaml.strays]) {
     if (root.kind !== 'map') continue;
+    chargeScalars(root, 'permissions');
+    if (overBudget()) break;
     for (const entry of mapEntries(root, 'permissions')) {
       topLevelPermissions = true;
       permissions.push(permissionEntry(yaml, entry, 'workflow', null));
     }
-    for (const entry of mapEntries(root, 'on')) triggers.push(...readTriggers(yaml, entry.value));
+    const seenTriggers = new Set();
+    for (const entry of mapEntries(root, 'on')) {
+      const value = resolveNode(entry.value);
+      if (value !== null && seenTriggers.has(value)) continue;
+      seenTriggers.add(value);
+      for (const trigger of readTriggers(yaml, entry.value)) triggers.push(trigger);
+    }
 
+    chargeNamedValues(root, 'env');
+    chargeDefaults(root);
+    chargeMaps(root, 'runs');
+    if (overBudget()) break;
     const scope = nestScope(EMPTY_SCOPE, mapEntries(root, 'env').flatMap((entry) => readNamedValues(yaml, entry.value)));
     if (fileScope === EMPTY_SCOPE) fileScope = scope;
     const workflowShell = readDefaultsShell(root);
     for (const jobsEntry of mapEntries(root, 'jobs')) {
       const jobsNode = resolveNode(jobsEntry.value);
       if (jobsNode === null || jobsNode.kind !== 'map') continue;
+      charge(jobsNode, ofEntries);
       for (const job of jobsNode.entries) {
+        chargeJob(job);
+        if (overBudget()) break;
         const jobName = scalarNode(job.key)?.value ?? '';
         const own = mapEntries(job.value, 'permissions');
         for (const entry of own) permissions.push(permissionEntry(yaml, entry, 'job', jobName));
@@ -278,13 +380,15 @@ function buildModel(text) {
 
   const runs = [];
   const uses = [];
+  const seenUses = new Set();
   visitEntries(yaml, (entry) => {
-    const key = scalarNode(entry.key)?.value.toLowerCase();
+    const key = lowerText(scalarNode(entry.key));
     if (key !== 'run' && key !== 'uses') return;
     const node = scalarNode(entry.value);
     if (node === null || (node.style === 'empty' && key === 'run')) return;
     if (key === 'run') runs.push({ entry, node, alias: entry.value.kind === 'alias' && entry.value.target !== null });
-    else {
+    else if (!seenUses.has(node)) {
+      seenUses.add(node);
       const start = yaml.position(firstText(node));
       const broken = yaml.errors.some((error) => error.line === start.line);
       uses.push({ ...start, spec: broken || UNREADABLE_TEXT.test(node.value) || node.value.trim() === '' ? null : node.value.trim() });
@@ -360,6 +464,9 @@ export function describeScript(node, scope) {
   });
 }
 
+// No real shell line is longer. The script of one that is counts as POSIX.
+const MAX_SHELL_LENGTH = 1000;
+
 function firstShellWord(shell) {
   const words = String(shell).trim().split(/\s+/);
   let index = 0;
@@ -369,6 +476,8 @@ function firstShellWord(shell) {
   return name();
 }
 
+// Every step of a job shares one list of labels.
+const windowsOnly = new WeakMap();
 const POSIX_LIKE_SHELLS = new Set(['sh', 'bash', 'dash', 'zsh', 'ksh']);
 
 /**
@@ -379,10 +488,15 @@ const POSIX_LIKE_SHELLS = new Set(['sh', 'bash', 'dash', 'zsh', 'ksh']);
 export function posixShellScope(step) {
   const explicit = step.shell ?? step.jobShell ?? step.workflowShell;
   if (explicit !== null && explicit !== undefined && String(explicit).trim() !== '') {
+    if (String(explicit).length > MAX_SHELL_LENGTH) return { shell: null, posix: true, explicit: true };
     const shell = firstShellWord(explicit);
     return { shell, posix: POSIX_LIKE_SHELLS.has(shell), explicit: true };
   }
   const runsOn = Array.isArray(step.runsOn) ? step.runsOn : [];
-  const exclusivelyWindows = runsOn.length > 0 && runsOn.every((label) => String(label).toLowerCase().includes('windows'));
-  return { shell: null, posix: !exclusivelyWindows, explicit: false };
+  let windows = windowsOnly.get(runsOn);
+  if (windows === undefined) {
+    windows = runsOn.length > 0 && runsOn.every((label) => String(label).toLowerCase().includes('windows'));
+    windowsOnly.set(runsOn, windows);
+  }
+  return { shell: null, posix: !windows, explicit: false };
 }

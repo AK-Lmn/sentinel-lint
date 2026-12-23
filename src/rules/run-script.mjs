@@ -5,7 +5,7 @@
  * quotes or escapes that belong to the workflow file. Pure module.
  */
 
-import { expressionEnd } from './yaml-reader.mjs';
+import { expressionEnds } from './yaml-reader.mjs';
 
 /**
  * Split a script into lines and mark the lines that start inside a quoted
@@ -14,9 +14,12 @@ import { expressionEnd } from './yaml-reader.mjs';
  */
 export function scriptLines(text) {
   const lines = [];
+  const expressionEnd = expressionEnds(text);
   let start = 0;
   let quote = null;
-  let heredocs = [];
+  // Delimiters in the order they were opened, and how many were closed.
+  const heredocs = [];
+  let closed = 0;
   let inside = false;
   while (start <= text.length) {
     let index = start;
@@ -26,9 +29,9 @@ export function scriptLines(text) {
     const raw = text.slice(start, end);
     if (inside) {
       const body = raw.trim();
-      if (body === heredocs[0]) {
-        heredocs.shift();
-        inside = heredocs.length > 0;
+      if (body === heredocs[closed]) {
+        closed += 1;
+        inside = heredocs.length > closed;
       }
       line.end = end;
     } else {
@@ -38,7 +41,7 @@ export function scriptLines(text) {
       while (index < stop) {
         const char = text[index];
         if (text.startsWith('${{', index)) {
-          const close = expressionEnd(text, index);
+          const close = expressionEnd(index);
           if (close !== -1) {
             index = close;
             if (index > stop) {
@@ -71,7 +74,7 @@ export function scriptLines(text) {
         index += 1;
       }
       line.end = stop;
-      inside = heredocs.length > 0 && quote === null;
+      inside = heredocs.length > closed && quote === null;
     }
     lines.push(line);
     start = line.end + 1;

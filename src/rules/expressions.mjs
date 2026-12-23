@@ -10,7 +10,7 @@
  * Pure module: it evaluates nothing and performs no I/O.
  */
 
-import { expressionEnd } from './yaml-reader.mjs';
+import { expressionEnds } from './yaml-reader.mjs';
 
 const MAX_EXPRESSION_DEPTH = 100;
 const ANY = '*';
@@ -18,7 +18,7 @@ const INDEX = '#';
 const UNKNOWN = '?';
 
 // Event fields that an outside contributor writes.
-const TEXT_FIELDS = new Set(['title', 'body', 'message', 'email', 'page_name', 'head_branch']);
+const TEXT_FIELDS = new Set(['title', 'body', 'message', 'email', 'page_name', 'head_branch', 'display_title']);
 const MULTILINE_FIELDS = new Set(['body', 'message']);
 // Event objects that contain at least one of those fields.
 const EVENT_OBJECTS = new Set([
@@ -32,6 +32,11 @@ const DETACHED_FUNCTIONS = new Set([
 ]);
 
 const MAX_PATH_SEGMENTS = 64;
+// "(a || b || ...).c.d" extends every path by every property. No expression
+// that a person writes needs more steps than this for each of its tokens.
+const MAX_STEPS_PER_TOKEN = 2;
+// GitHub refuses a longer expression, so only the names in it are looked at.
+const MAX_EXPRESSION_LENGTH = 21_000;
 
 /** Env values visible at one level of a workflow, with the levels around it. */
 class EnvScope {
@@ -57,6 +62,7 @@ class EnvScope {
 export const EMPTY_SCOPE = new EnvScope();
 
 class ExpressionError extends Error {}
+class ExpressionLimitError extends ExpressionError {}
 
 function tokenize(text) {
   const tokens = [];
@@ -78,11 +84,16 @@ export function isUntrustedPath(path) {
   if (path[0] === 'inputs') return path.length >= 2;
   if (path[0] !== 'github') return false;
   if (path[1] === 'head_ref' || path[1] === UNKNOWN) return true;
-  if (path[1] !== 'event' || path.length < 3) return false;
+  // "github.*" lists head_ref too, and "github.*.issue" can only be the event.
+  if (path[1] === ANY && path.length === 2) return true;
+  if ((path[1] !== 'event' && path[1] !== ANY) || path.length < 3) return false;
   if (path[2] === 'inputs' || path[2] === 'client_payload') return true;
   for (let index = 3; index < path.length; index += 1) {
     if (TEXT_FIELDS.has(path[index])) return true;
     if (path[index - 1] === 'head' && index >= 4 && (path[index] === 'ref' || path[index] === 'label')) return true;
+    // The name in a commit, and the default branch of the fork.
+    if (path[index] === 'name' && (path[index - 1] === 'author' || path[index - 1] === 'committer')) return true;
+    if (path[index] === 'default_branch' && path[index - 2] === 'head') return true;
   }
   const last = path[path.length - 1];
   return path.length >= 4 && (last === UNKNOWN || last === ANY) && isUntrustedObject(path.slice(0, -1));
@@ -93,7 +104,7 @@ function isUntrustedObject(path) {
   if (path[0] === 'inputs') return path.length === 1;
   if (path[0] !== 'github') return false;
   if (path.length === 1) return true;
-  if (path[1] !== 'event') return false;
+  if (path[1] !== 'event' && path[1] !== ANY) return false;
   if (path.length === 2) return true;
   return EVENT_OBJECTS.has(path[2]) && path.slice(3).every((segment) => NESTED_OBJECTS.has(segment));
 }
@@ -116,11 +127,18 @@ function union(values) {
 
 /** Parse and reduce one expression, without its "${{" and "}}". */
 function evaluate(text, scope) {
+  if (text.length > MAX_EXPRESSION_LENGTH) throw new ExpressionError('expression is too long');
   const tokens = tokenize(text);
   const mentions = [];
   let index = 0;
   let depth = 0;
+  let steps = 100 + tokens.length * MAX_STEPS_PER_TOKEN;
 
+  /** Count work on paths, which can grow faster than the text. */
+  const spend = (count) => {
+    steps -= count;
+    if (steps < 0) throw new ExpressionLimitError('expression is too large');
+  };
   const peek = (type) => tokens[index]?.type === type;
   const accept = (type) => {
     if (!peek(type)) return false;
@@ -138,6 +156,10 @@ function evaluate(text, scope) {
       const env = ref.path[0] === 'env' ? envValue(ref.path, ref.json) : undefined;
       if (env?.untrusted === true) tainted = true;
       if (env?.multiline === true) multiline = true;
+      if (isUntrustedPath(ref.path)) {
+        tainted = true;
+        multiline ||= isMultilinePath(ref.path);
+      }
       if (ref.json && isUntrustedObject(ref.path)) {
         tainted = true;
         multiline = true;
@@ -159,6 +181,7 @@ function evaluate(text, scope) {
     }
     if (DETACHED_FUNCTIONS.has(name)) return NOTHING;
     const value = args.length === 0 ? NOTHING : union(args);
+    spend(value.refs.length);
     if (name === 'tojson') return { ...value, refs: value.refs.map((ref) => ({ ...ref, json: true })) };
     if (name === 'fromjson') {
       const text = asText({ ...value, refs: value.refs.filter((ref) => !ref.json) });
@@ -168,6 +191,7 @@ function evaluate(text, scope) {
   }
 
   function step(value, segment) {
+    spend(value.refs.length);
     return {
       ...value,
       refs: value.refs.filter((ref) => !ref.json).map((ref) =>
@@ -180,7 +204,9 @@ function evaluate(text, scope) {
     if (token === undefined) throw new ExpressionError('unexpected end');
     index += 1;
     let value;
+    let known = false;
     if (token.type === '(') {
+      known = true;
       value = parseOr();
       expect(')');
     } else if (token.type === 'string' || token.type === 'number') {
@@ -191,7 +217,7 @@ function evaluate(text, scope) {
       throw new ExpressionError(`unexpected ${token.type}`);
     }
 
-    for (;;) {
+    for (;; known = false) {
       if (accept('.')) {
         if (accept('*')) value = step(value, ANY);
         else if (peek('name')) value = step(value, tokens[index++].value);
@@ -210,7 +236,8 @@ function evaluate(text, scope) {
         break;
       }
     }
-    for (const ref of value.refs) mentions.push(ref.path);
+    // What stands inside parentheses was already listed there.
+    if (!known) for (const ref of value.refs) mentions.push(ref.path);
     return value;
   }
 
@@ -244,7 +271,9 @@ function evaluate(text, scope) {
     const values = [parseAnd()];
     while (accept('||')) values.push(parseAnd());
     depth -= 1;
-    return union(values);
+    const value = union(values);
+    if (values.length > 1) spend(value.refs.length);
+    return value;
   }
 
   if (tokens.length === 0) return { mentions, tainted: false, multiline: false };
@@ -269,8 +298,10 @@ function looseMentions(text) {
  *
  * `untrusted` keeps the documented meaning of the rules: the expression reads
  * a field that an outside contributor controls, or it prints such a field
- * through a serialized object or an env value. `paths` lists every context
- * path it reads, with env values replaced by the paths behind them.
+ * through a serialized object or an env value. `prints` is narrower: the text
+ * itself can come out, which "contains(github.event.issue.title, 'x')" cannot
+ * do. `paths` lists every context path it reads, with env values replaced by
+ * the paths behind them.
  */
 export function describeExpression(expression, scope = EMPTY_SCOPE) {
   const text = String(expression);
@@ -279,7 +310,9 @@ export function describeExpression(expression, scope = EMPTY_SCOPE) {
     result = evaluate(text, scope);
   } catch (error) {
     if (!(error instanceof ExpressionError)) throw error;
-    result = { mentions: looseMentions(text), tainted: false, multiline: false };
+    // Nobody writes an expression over the limit, so it counts as untrusted.
+    const limit = error instanceof ExpressionLimitError;
+    result = { mentions: looseMentions(text), tainted: limit, multiline: limit, loose: true };
   }
   const untrusted = result.mentions.filter(isUntrustedPath);
   const paths = [];
@@ -290,6 +323,7 @@ export function describeExpression(expression, scope = EMPTY_SCOPE) {
   }
   return {
     untrusted: untrusted.length > 0 || result.tainted,
+    prints: result.tainted || (result.loose === true && untrusted.length > 0),
     multiline: untrusted.some(isMultilinePath) || result.multiline,
     paths,
   };
@@ -298,9 +332,10 @@ export function describeExpression(expression, scope = EMPTY_SCOPE) {
 /** Every "${{ ... }}" in decoded text, with offsets into that text. */
 export function findExpressions(text) {
   const found = [];
+  const expressionEnd = expressionEnds(text);
   let index = text.indexOf('${{');
   while (index !== -1) {
-    let end = expressionEnd(text, index);
+    let end = expressionEnd(index);
     if (end === -1) {
       // Quotes that do not pair up. Fall back to the first closing braces.
       const close = text.indexOf('}}', index + 3);
@@ -325,7 +360,8 @@ export function nestScope(parent, entries) {
   for (const entry of entries) {
     const described = findExpressions(entry.value).map((found) => describeExpression(found.text, parent));
     scope.set(entry.name.toLowerCase(), {
-      untrusted: described.some((item) => item.untrusted),
+      // An env value that is only true or false carries no text to later steps.
+      untrusted: described.some((item) => item.prints),
       multiline: described.some((item) => item.multiline),
       paths: described.flatMap((item) => item.paths).slice(0, MAX_PATH_SEGMENTS),
     });

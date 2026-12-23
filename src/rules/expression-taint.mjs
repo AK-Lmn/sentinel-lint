@@ -848,16 +848,51 @@ function splitSimpleCommands(tokens) {
   return commands;
 }
 
-function cloneTaintState(state) {
-  const copy = new Map();
-  for (const [name, value] of state.entries()) copy.set(name, { ...value });
-  return copy;
+/**
+ * Tainted names by the value they came from. A nested script starts from what
+ * is visible around it and keeps its changes to itself. Nothing is copied, so
+ * many names and many commands in one script do not multiply.
+ */
+class TaintState {
+  constructor(outer = null) {
+    this.outer = outer;
+    this.own = new Map();
+  }
+
+  get(name) {
+    return this.own.has(name) ? this.own.get(name) : this.outer?.get(name);
+  }
+
+  set(name, provenance) {
+    this.own.set(name, provenance);
+  }
+
+  delete(name) {
+    if (this.outer === null) this.own.delete(name);
+    else this.own.set(name, undefined);
+  }
 }
 
+/** The state as it was before the current command, while that command changes it. */
+class PreCommandState {
+  constructor(state) {
+    this.state = state;
+    this.previous = new Map();
+  }
+
+  /** Call before the command changes a name. */
+  keep(name) {
+    if (!this.previous.has(name)) this.previous.set(name, this.state.get(name));
+  }
+
+  get(name) {
+    return this.previous.has(name) ? this.previous.get(name) : this.state.get(name);
+  }
+}
+
+/** Names that are tainted now or were before the current command. */
 function stateWithLiveAssignments(preCommandState, state) {
-  const scanState = cloneTaintState(preCommandState);
-  for (const [name, provenance] of state.entries()) scanState.set(name, { ...provenance });
-  return scanState;
+  return { get: (name) => state.get(name) ?? preCommandState.get(name) };
 }
 
 function firstTaintedUseInAssignment(word, state, context) {
@@ -869,9 +904,8 @@ function firstTaintedUseInAssignment(word, state, context) {
         incomplete = true;
         return null;
       }
-      if (part.kind === 'var' && state.has(part.name)) {
-        return { part, provenance: state.get(part.name) };
-      }
+      const provenance = part.kind === 'var' ? state.get(part.name) : undefined;
+      if (provenance !== undefined) return { part, provenance };
       if (part.kind === 'substitution' && depth < 8) {
         const nested = scanTokens(part.tokens, depth + 1);
         if (nested !== null || incomplete) return nested;
@@ -892,7 +926,7 @@ function firstTaintedUseInAssignment(word, state, context) {
   return { use: scanParts(word.parts, 0), incomplete };
 }
 
-function propagateAssignment(word, state, scanState, canClear, context, clearName, noteTaintAddition = null) {
+function propagateAssignment(word, state, scanState, canClear, context, clearName, keep, noteTaintAddition = null) {
   const assignment = assignmentInfo(word);
   if (assignment === null) return false;
   const scan = firstTaintedUseInAssignment(word, scanState, context);
@@ -901,6 +935,7 @@ function propagateAssignment(word, state, scanState, canClear, context, clearNam
     if (canClear && scan.incomplete !== true && !hasSubstitution) clearName(assignment.name);
     return true;
   }
+  keep(assignment.name);
   state.set(assignment.name, {
     sourceEnv: scan.use.provenance.sourceEnv,
     original: false,
@@ -1223,7 +1258,7 @@ function analyzeNestedShellCode(word, state, events, context) {
   if (code === null || code.trim() === '') return;
   const firstPart = word.parts.find((part) => part.kind === 'literal');
   const baseOffset = firstPart === undefined ? word.start : firstPart.start;
-  analyzeShellText(code, cloneTaintState(state), events, {
+  analyzeShellText(code, new TaintState(state), events, {
     baseOffset,
     depth: context.depth + 1,
     diagnostics: context.diagnostics,
@@ -1332,7 +1367,8 @@ function analyzeTokens(tokens, state, events, context) {
     const classification = command.classification ?? classifyCommand(words);
     const resolved = commandResolution(words, classification);
     const canClearTaint = context.taintClearingEnabled !== false && command.executionCertain !== false && classification.identityCertain === true;
-    const preCommandState = cloneTaintState(state);
+    const preCommandState = new PreCommandState(state);
+    const keep = (name) => preCommandState.keep(name);
     const candidates = classification.candidates;
     const commandWordIndexes = new Set(candidates.map((candidate) => candidate.effectiveIndex));
     const operandConsumers = new Map();
@@ -1341,7 +1377,10 @@ function analyzeTokens(tokens, state, events, context) {
       const operand = shellCodeOperand(words, candidate.effectiveIndex);
       if (operand !== -1 && !operandConsumers.has(operand)) operandConsumers.set(operand, candidate.commandName);
     }
-    const clearName = (name) => clearTaintForCommand(command, state, name);
+    const clearName = (name) => {
+      keep(name);
+      clearTaintForCommand(command, state, name);
+    };
 
     for (const item of command) {
       if (item.type === 'redirection-operator') continue;
@@ -1351,7 +1390,7 @@ function analyzeTokens(tokens, state, events, context) {
       if (item.type === 'redirection-target') {
         for (const part of word.parts) {
           if (part.kind === 'substitution') {
-            analyzeTokens(part.tokens, stateWithLiveAssignments(preCommandState, state), events, { ...context, depth: context.depth + 1 });
+            analyzeTokens(part.tokens, new TaintState(stateWithLiveAssignments(preCommandState, state)), events, { ...context, depth: context.depth + 1 });
             continue;
           }
           if (part.kind !== 'var' || item.operator === '<<' || item.operator === '<<-') continue;
@@ -1363,7 +1402,7 @@ function analyzeTokens(tokens, state, events, context) {
 
       for (const part of word.parts) {
         if (part.kind === 'substitution') {
-          analyzeTokens(part.tokens, stateWithLiveAssignments(preCommandState, state), events, { ...context, depth: context.depth + 1 });
+          analyzeTokens(part.tokens, new TaintState(stateWithLiveAssignments(preCommandState, state)), events, { ...context, depth: context.depth + 1 });
         }
       }
 
@@ -1386,6 +1425,7 @@ function analyzeTokens(tokens, state, events, context) {
           canClearTaint,
           context,
           clearName,
+          keep,
           (name) => noteTaintAdditionForCommand(command, name),
         );
       }
@@ -1475,7 +1515,7 @@ function analyzeShellText(text, initialState, events, options) {
  */
 export function analyzeShellTaint(script, initialTaint) {
   const text = String(script);
-  const state = new Map();
+  const state = new TaintState();
   for (const entry of initialTaint) {
     if (entry === null || typeof entry !== 'object') continue;
     if (typeof entry.name !== 'string' || typeof entry.sourceEnv !== 'string') continue;
