@@ -13,6 +13,9 @@ import { mapEntries, readYaml, resolveNode, scalarNode, scalarOffset, visitEntri
 
 export const MAX_WORKFLOW_LINES = 200000;
 export const MAX_WORKFLOW_CHARACTERS = 2000000;
+// An alias runs the same script again in another step. Its env can differ, so
+// every use is analyzed, up to this many characters in one file.
+const MAX_REPEATED_CHARACTERS = 4_000_000;
 const MODEL_CACHE_SIZE = 32;
 
 const PULL_REQUEST_TARGET = 'pull_request_target';
@@ -198,6 +201,8 @@ function buildModel(text) {
   // Aliases can repeat one step list many times, so expansion is bounded by
   // the size of the file instead of by what it asks for.
   let stepBudget = 1000 + Math.ceil(text.length / 4);
+  let repeatBudget = MAX_REPEATED_CHARACTERS;
+  const readScripts = new Set();
 
   const steps = [];
   const jobs = [];
@@ -210,13 +215,18 @@ function buildModel(text) {
       const list = resolveNode(entry.value);
       if (list === null || list.kind !== 'seq') continue;
       for (const item of list.items) {
-        if (stepBudget <= 0) {
+        if (stepBudget <= 0 || repeatBudget <= 0) {
           limited = true;
           return;
         }
         stepBudget -= 1;
         const step = readStep(yaml, item, context);
-        if (step !== null) steps.push(step);
+        if (step === null) continue;
+        steps.push(step);
+        for (const node of step.runNodes) {
+          if (readScripts.has(node)) repeatBudget -= node.value.length;
+          else readScripts.add(node);
+        }
       }
     }
   }

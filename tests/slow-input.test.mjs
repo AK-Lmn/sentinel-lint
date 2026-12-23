@@ -17,6 +17,10 @@ const INPUTS = {
   'many downloads in an instruction file': ['CLAUDE.md', `${fill('curl ')}\n`],
   'open expressions': ['.github/workflows/a.yml', `${HEAD}      - run: |\n          ${fill('${{ ')}\n`],
   'open flow lists': ['.github/workflows/a.yml', `on: push\nx: ${fill('[')}`],
+  'one large script used many times': [
+    '.github/workflows/a.yml',
+    `${HEAD}      - run: &x |\n          ${fill('${{ github.event.issue.title }} ')}\n${'      - run: *x\n'.repeat(SIZE / 20)}`,
+  ],
   'aliases': ['.github/workflows/a.yml', `${HEAD}      - run: &x a\n${fill('      - run: *x\n')}`],
   'downloads in a Dockerfile': ['Dockerfile', `FROM a\nRUN ${fill('curl ')}\n`],
   'nested exec calls': ['a.js', `child_process ${fill('exec(')}`],

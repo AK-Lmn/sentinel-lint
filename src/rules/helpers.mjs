@@ -42,15 +42,22 @@ export function isMcpConfigFile(file) {
   return matched;
 }
 
+// Every MCP rule asks for the same document, so the last one is kept.
+let parsedText = null;
+let parsedDocument = null;
+
 /**
  * Parse a document and return a discriminated result instead of throwing.
  */
 export function tryParseJson(text) {
+  if (text === parsedText) return parsedDocument;
   try {
-    return { ok: true, root: parseJsonDocument(text) };
+    parsedDocument = { ok: true, root: parseJsonDocument(text) };
   } catch (error) {
-    return { ok: false, error };
+    parsedDocument = { ok: false, error };
   }
+  parsedText = text;
+  return parsedDocument;
 }
 
 /**
