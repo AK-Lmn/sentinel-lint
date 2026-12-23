@@ -18,6 +18,7 @@ A security release. Update if you use sentinel-lint to block pull requests.
 - Composite actions in folders such as `.github/actions/build` were skipped, and so were actions outside `.github/actions`.
 - Scanning `.github`, `.github/workflows` or one workflow file by path ran no Actions rules.
 - Files in UTF-16 or with one NUL byte, and a `CLAUDE.md` that is a link to another file in the repository, were skipped without a word.
+- The GitHub Action scanned nothing and passed when its own folder was reached through a symbolic link, as on some self-hosted runners.
 - Crafted files could keep the scanner busy for minutes.
 - A file name, a configuration key or an MCP server name could write a workflow command into a CI log, or a link into the step summary.
 

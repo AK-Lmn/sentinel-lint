@@ -10,10 +10,10 @@
  *      be checked, so the scan is not a pass
  */
 
-import { promises as fs } from 'node:fs';
+import { promises as fs, realpathSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { ConfigError, CONFIG_FILE, DEFAULT_CONFIG, loadConfig } from './config.mjs';
 import { resolveRules, scan } from './engine.mjs';
 import { formatReport, REPORTER_NAMES } from './reporters/index.mjs';
@@ -512,7 +512,9 @@ export { HELP };
 export function isDirectInvocation(moduleUrl, entry) {
   if (entry === undefined || entry === null) return false;
   try {
-    return moduleUrl === pathToFileURL(path.resolve(entry)).href;
+    // Node resolves symbolic links for the module but not for the argument. A
+    // plain comparison would skip the whole scan, and the step would pass.
+    return realpathSync(fileURLToPath(moduleUrl)) === realpathSync(path.resolve(entry));
   } catch {
     return false;
   }

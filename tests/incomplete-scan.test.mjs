@@ -3,10 +3,12 @@
  * text from a repository must not act as a command in a log or a report.
  */
 
+import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chmod, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { buildStepSummary, runGitHubAction } from '../bin/github-action.mjs';
 import { EXIT_CODES, run } from '../src/cli.mjs';
 import { scan } from '../src/engine.mjs';
@@ -106,6 +108,19 @@ test('the Action fails an incomplete scan and names the reason', async (t) => {
   assert.match(failed.output, /^exit-code=4$/m);
   assert.match(failed.summary, /This is not a pass/);
   assert.equal((await action(root, { FAIL_ON: 'none' })).code, 0);
+});
+
+test('the Action also runs when its folder is reached through a link', async (t) => {
+  const root = await makeTree(t, { [WORKFLOW]: UNSAFE });
+  const project = fileURLToPath(new URL('..', import.meta.url));
+  if (!(await link(t, project, path.join(root, 'linked')))) return;
+  const { status, stdout } = spawnSync(process.execPath, [path.join(root, 'linked', 'bin', 'github-action.mjs')], {
+    cwd: root,
+    env: { ...process.env, GITHUB_WORKSPACE: root, GITHUB_OUTPUT: '', GITHUB_STEP_SUMMARY: '' },
+    encoding: 'utf8',
+  });
+  assert.equal(status, 1);
+  assert.match(stdout, /wrote SARIF report/);
 });
 
 test('a security file over the size limit is incomplete, a large data file is not', async (t) => {
