@@ -160,6 +160,7 @@ function readStep(yaml, item, context) {
     uses: uses === null ? null : uses.trim(),
     usesLine: usesPosition?.line ?? null,
     usesColumn: usesPosition?.column ?? null,
+    githubScripts: readGithubScripts(step, uses),
     with: mapEntries(step, 'with').flatMap((entry) => readNamedValues(yaml, entry.value)),
     shell: scalarText(lastScalar(mapEntries(step, 'shell'))),
     jobShell: context.jobShell ?? null,
@@ -168,6 +169,17 @@ function readStep(yaml, item, context) {
     duplicateRun: runs.length > 1,
     duplicateEnv: hasDuplicates(env),
   };
+}
+
+const GITHUB_SCRIPT_RE = /^actions\/github-script(?:@|$)/i;
+
+/** JavaScript that actions/github-script runs. Input names have no case. */
+function readGithubScripts(step, uses) {
+  if (uses === null || !GITHUB_SCRIPT_RE.test(uses.trim())) return [];
+  return mapEntries(step, 'with')
+    .flatMap((inputs) => mapEntries(inputs.value, 'script'))
+    .map((entry) => scalarNode(entry.value))
+    .filter((node) => node !== null);
 }
 
 function permissionEntry(yaml, entry, scope, jobName) {
@@ -223,7 +235,7 @@ function buildModel(text) {
         const step = readStep(yaml, item, context);
         if (step === null) continue;
         steps.push(step);
-        for (const node of step.runNodes) {
+        for (const node of [...step.runNodes, ...step.githubScripts]) {
           if (readScripts.has(node)) repeatBudget -= node.value.length;
           else readScripts.add(node);
         }

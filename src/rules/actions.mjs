@@ -126,6 +126,42 @@ const scriptInjection = defineRule({
   },
 });
 
+const githubScriptInjection = defineRule({
+  id: 'actions/github-script-injection',
+  title: 'Untrusted GitHub context is interpolated into an actions/github-script script',
+  category: 'actions',
+  severity: 'critical',
+  cwe: 'CWE-94',
+  owasp: ['A03:2021-Injection'],
+  docsUrl: DOCS + 'actionsgithub-script-injection',
+  rationale:
+    'actions/github-script runs its script input as JavaScript. GitHub expands expressions before the action starts, so an attacker controlled title, body or branch name becomes part of the program and runs with the token of the job.',
+  fix: 'Read the value at runtime from the event payload (context.payload.comment.body), or assign it to env: on the step and read it with process.env.NAME. Never place ${{ github.event... }} directly in script:.',
+  appliesTo: WORKFLOW_GLOBS,
+  check(ctx) {
+    const model = readWorkflow(ctx.text);
+    reportWorkflowDiagnostics(ctx, model);
+    const findings = [];
+    const seen = new Set();
+    for (const step of model.steps) {
+      for (const node of step.githubScripts) {
+        for (const found of describeScript(node, step.scope)) {
+          const offset = scalarOffset(node, found.start);
+          if (!found.described.untrusted || seen.has(offset)) continue;
+          seen.add(offset);
+          const text = found.text.trim();
+          const snippet = text.length > 70 ? `${text.slice(0, 70)}...` : text;
+          findings.push({
+            ...model.yaml.position(offset),
+            message: `Untrusted expression "\${{ ${snippet} }}" is interpolated directly into JavaScript run by actions/github-script. Read it from context.payload, or assign it to env: and use process.env instead.`,
+          });
+        }
+      }
+    }
+    return findings;
+  },
+});
+
 const expressionDataflow = defineRule({
   id: 'actions/expression-dataflow',
   title: 'Untrusted step env data is expanded unsafely in a shell script',
@@ -1077,6 +1113,7 @@ const envFileInjection = defineRule({
 
 export const actionRules = Object.freeze([
   scriptInjection,
+  githubScriptInjection,
   expressionDataflow,
   unpinnedAction,
   writeAllPermissions,

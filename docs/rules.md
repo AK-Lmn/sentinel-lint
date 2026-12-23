@@ -45,6 +45,39 @@ value can contain a line break, because the text after the break is a command.
 Not covered: the `script:` input of `actions/github-script`, and untrusted text
 that arrives through a step output or a matrix value.
 
+## actions/github-script-injection
+
+- Severity: critical
+- CWE: CWE-94
+- Files: workflow files and composite action metadata
+
+Catches a GitHub expression from an attacker controlled context placed directly
+inside the `script` input of `actions/github-script`, at any version. The action
+runs that input as JavaScript, so the expanded text becomes code.
+
+```yaml
+# finding
+- uses: actions/github-script@0123456789abcdef0123456789abcdef01234567
+  with:
+    script: console.log(`${{ github.event.comment.body }}`)
+
+# safe
+- uses: actions/github-script@0123456789abcdef0123456789abcdef01234567
+  with:
+    script: console.log(context.payload.comment.body)
+
+# safe
+- uses: actions/github-script@0123456789abcdef0123456789abcdef01234567
+  env:
+    BODY: ${{ github.event.comment.body }}
+  with:
+    script: console.log(process.env.BODY)
+```
+
+An expression inside a JavaScript comment is still reported, because a newline
+in the value ends the comment. The rule uses the same list of untrusted contexts
+as `actions/script-injection`.
+
 ## actions/expression-dataflow
 
 - Severity: error
