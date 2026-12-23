@@ -13,7 +13,7 @@ import {
 } from '../image-ref.mjs';
 import { maskShellQuotes, remoteShellMatches } from './remote-shell.mjs';
 import { YAML_TRUE_WORDS, readYamlFile } from './yaml-file.mjs';
-import { readYaml, resolveNode, scalarNode, scalarOffset, visitEntries } from './yaml-reader.mjs';
+import { firstAtLeast, lowerText, readYaml, resolveNode, scalarNode, scalarOffset, visitEntries } from './yaml-reader.mjs';
 
 const DOCS = 'docs/rules.md#';
 const OWASP_MISCONFIGURATION = 'A05:2021-Security Misconfiguration';
@@ -69,8 +69,7 @@ function readDockerParserDirective(line, state) {
     return false;
   }
 
-  const body = line.slice(1).replace(/^\s+/u, '');
-  const match = /^([a-zA-Z][a-zA-Z0-9]*)\s*=\s*(.+?)\s*$/u.exec(body);
+  const match = /^([a-zA-Z][a-zA-Z0-9]*)\s*=([\s\S]+)$/u.exec(line.slice(1).trimStart());
   if (match === null || !['syntax', 'check', 'escape'].includes(match[1].toLowerCase())) {
     state.done = true;
     return false;
@@ -84,7 +83,7 @@ function readDockerParserDirective(line, state) {
   state.seen.add(name);
 
   if (name !== 'escape') return true;
-  const value = match[2];
+  const value = match[2].trim();
   if (value !== '\\' && value !== '`') {
     state.reliable = false;
     return true;
@@ -95,12 +94,28 @@ function readDockerParserDirective(line, state) {
 
 const HEREDOC_INSTRUCTIONS = new Set(['RUN', 'COPY', 'ADD', 'ONBUILD']);
 
+function withoutTabs(line) {
+  return line.replace(/^\t+/, '');
+}
+
+/** Line numbers of every distinct line, so no terminator is searched for twice. */
+function linePlaces(lines, key) {
+  const places = new Map();
+  lines.forEach((line, at) => {
+    const text = key(line);
+    const known = places.get(text);
+    if (known === undefined) places.set(text, [at]);
+    else known.push(at);
+  });
+  return places;
+}
+
 /**
  * Lines of the here-documents that an instruction opens. Without this the
  * body would be read as instructions of its own. BuildKit rejects a file whose
  * here-document never ends, so in that case nothing is skipped.
  */
-function readHeredocs(text, lines, startIndex) {
+function readHeredocs(text, lines, startIndex, ends) {
   if (!text.includes('<<')) return null;
   const names = [];
   for (const word of text.split(/\s+/)) {
@@ -110,14 +125,16 @@ function readHeredocs(text, lines, startIndex) {
   if (names.length === 0) return null;
   const body = [];
   let index = startIndex;
+  const parts = [];
   for (const { name, tabs } of names) {
-    for (;;) {
-      if (index >= lines.length) return null;
-      const line = tabs ? lines[index].replace(/^\t+/, '') : lines[index];
-      index += 1;
-      if (line === name) break;
-      body.push(line);
-    }
+    const places = (tabs ? ends.stripped : ends.exact).get(name) ?? [];
+    const end = places[firstAtLeast(places, index)];
+    if (end === undefined) return null;
+    parts.push({ from: index, end, tabs });
+    index = end + 1;
+  }
+  for (const { from, end, tabs } of parts) {
+    for (let at = from; at < end; at += 1) body.push(tabs ? withoutTabs(lines[at]) : lines[at]);
   }
   return { body: body.join('\n'), nextIndex: index };
 }
@@ -128,6 +145,9 @@ function collectDockerInstructionResult(text) {
   const state = { done: false, seen: new Set(), escapeToken: '\\', reliable: true };
   const instructions = [];
   let index = 0;
+  const ends = text.includes('<<')
+    ? { exact: linePlaces(lines, (line) => line), stripped: linePlaces(lines, withoutTabs) }
+    : null;
 
   while (index < lines.length) {
     const raw = lines[index];
@@ -164,7 +184,7 @@ function collectDockerInstructionResult(text) {
       text: (match[2] ?? '').trim(),
     };
     if (HEREDOC_INSTRUCTIONS.has(entry.instruction)) {
-      const heredoc = readHeredocs(entry.text, lines, index);
+      const heredoc = readHeredocs(entry.text, lines, index, ends);
       if (heredoc !== null) {
         entry.heredoc = heredoc.body;
         index = heredoc.nextIndex;
@@ -466,7 +486,8 @@ function shellCommands(instruction) {
     try {
       const args = JSON.parse(rest);
       if (Array.isArray(args) && args.every((arg) => typeof arg === 'string')) {
-        text = args.map((arg) => (/\s/.test(arg) ? `"${arg.replace(/"/g, "'")}"` : arg)).join(' ');
+        // Quoted the way a shell would need it, so every argument stays one word.
+        text = args.map((arg) => (/^[\w@%+=:,./-]+$/.test(arg) ? arg : `"${arg.replace(/["\\$`]/g, '\\$&')}"`)).join(' ');
       }
     } catch {
       // Not a JSON array, so Docker runs it in shell form.
@@ -474,7 +495,7 @@ function shellCommands(instruction) {
   }
   const commands = [text];
   if (instruction.heredoc !== undefined) {
-    const program = text.replace(/\d*<<-?\S+/g, ' ').trim().split(/\s+/)[0];
+    const program = text.replace(/(?<!\d)\d*<<-?\S+/g, ' ').trim().split(/\s+/)[0];
     // The body is a script only when a shell reads it. "cat <<EOF" is data.
     if (program === '' || program.startsWith('--') || /^(?:\S*\/)?(?:sh|bash|zsh|dash|ksh|ash)$/.test(program)) {
       commands.push(...instruction.heredoc.replace(/(\\|\|)[ \t]*\n/g, (match, end) => (end === '|' ? '| ' : ' ')).split('\n').filter((line) => !/^\s*#/.test(line)));
@@ -541,13 +562,52 @@ const remoteAdd = defineRule({
 
 const DOCKER_SOCKET_RE = /^\/+(?:var\/+)?run\/+docker\.sock$/;
 
-/** Compose replaces ${NAME:-default} before it reads a value. */
+/**
+ * Compose replaces ${NAME:-default} before it reads a value, and the default
+ * can hold another one. The text is read once from left to right.
+ */
 function withDefaults(value) {
-  return value.replace(/\$\{[A-Za-z_][A-Za-z0-9_]*(?::?-([^{}$]*))?[^{}$]*\}/g, (match, fallback) => fallback ?? '');
+  if (!value.includes('$')) return value;
+  const opening = /\$\{([A-Za-z_][A-Za-z0-9_]*)(:?-)?/y;
+  const open = [];
+  let text = '';
+  for (let index = 0; index < value.length;) {
+    const char = value[index];
+    if (char === '$' && value[index + 1] === '$') {
+      // "$$" is a plain dollar sign.
+      text += '$';
+      index += 2;
+      continue;
+    }
+    opening.lastIndex = index;
+    const found = char === '$' ? opening.exec(value) : null;
+    if (found !== null) {
+      open.push({ before: text, source: found[0], hasDefault: found[2] !== undefined });
+      text = '';
+      index += found[0].length;
+      continue;
+    }
+    if (char === '}' && open.length > 0) {
+      const variable = open.pop();
+      text = variable.hasDefault ? variable.before + text : variable.before;
+    } else {
+      text += char;
+    }
+    index += 1;
+  }
+  while (open.length > 0) {
+    const variable = open.pop();
+    text = variable.before + variable.source + text;
+  }
+  return text;
 }
 
+/** Value of a node as Compose reads it. An aliased one is worked out once. */
 function composeValue(node) {
-  return withDefaults(scalarNode(node)?.value ?? '').trim();
+  const scalar = scalarNode(node);
+  if (scalar === null) return '';
+  scalar.compose ??= withDefaults(scalar.value).trim();
+  return scalar.compose;
 }
 
 /** Entries named `name` whose value passes the test, at the position of the key. */
@@ -555,7 +615,7 @@ function composeSettings(ctx, name, accepts) {
   const yaml = readYamlFile(ctx);
   const found = [];
   visitEntries(yaml, (entry) => {
-    if (scalarNode(entry.key)?.value.toLowerCase() !== name || !accepts(composeValue(entry.value).toLowerCase())) return;
+    if (lowerText(scalarNode(entry.key)) !== name || !accepts(composeValue(entry.value))) return;
     found.push(yaml.position(entry.key.start));
   });
   return found;
@@ -574,7 +634,7 @@ const privilegedMode = defineRule({
   fix: 'Remove privileged: true and grant only the specific capability or device the service needs, after confirming no narrower runtime or host integration exists.',
   match: isComposeFile,
   check(ctx) {
-    return composeSettings(ctx, 'privileged', (value) => YAML_TRUE_WORDS.has(value)).map((position) => ({
+    return composeSettings(ctx, 'privileged', (value) => value.length < 10 && YAML_TRUE_WORDS.has(value.toLowerCase())).map((position) => ({
       ...position,
       message:
         'This Compose service sets privileged: true. Remove it or replace it with the smallest specific capability the workload requires.',
@@ -595,7 +655,7 @@ const hostNetwork = defineRule({
   fix: 'Use an explicit Compose network and publish only required ports. Reserve host networking for a documented host-level agent that cannot work another way.',
   match: isComposeFile,
   check(ctx) {
-    return composeSettings(ctx, 'network_mode', (value) => value === 'host').map((position) => ({
+    return composeSettings(ctx, 'network_mode', (value) => value.length < 10 && value.toLowerCase() === 'host').map((position) => ({
       ...position,
       message:
         'This Compose service uses network_mode: host. Use an isolated Compose network with explicit published ports instead.',
@@ -614,15 +674,23 @@ function isDockerSocketPath(value) {
   return DOCKER_SOCKET_RE.test(`/${segments.join('/')}`);
 }
 
+/** True when a scalar names the Docker socket, up to the first colon or as a whole. */
+function namesDockerSocket(node, whole) {
+  if (node === null) return false;
+  const known = whole ? 'socketPath' : 'socketVolume';
+  node[known] ??= isDockerSocketPath(whole ? composeValue(node) : composeValue(node).split(':', 1)[0]);
+  return node[known];
+}
+
 /** Scalar that names the host side of one volume entry, or null. */
 function volumeSource(item) {
   const volume = resolveNode(item);
   if (volume === null) return null;
-  if (volume.kind === 'scalar') return isDockerSocketPath(composeValue(volume).split(':')[0]) ? volume : null;
+  if (volume.kind === 'scalar') return namesDockerSocket(volume, false) ? volume : null;
   if (volume.kind !== 'map') return null;
   for (const entry of volume.entries) {
-    const key = scalarNode(entry.key)?.value.toLowerCase();
-    if ((key === 'source' || key === 'src') && isDockerSocketPath(composeValue(entry.value))) return scalarNode(entry.value);
+    const key = lowerText(scalarNode(entry.key));
+    if ((key === 'source' || key === 'src') && namesDockerSocket(scalarNode(entry.value), true)) return scalarNode(entry.value);
   }
   return null;
 }
@@ -649,13 +717,19 @@ const dockerSocketMount = defineRule({
   check(ctx) {
     const yaml = readYamlFile(ctx);
     const findings = [];
+    // An aliased list, entry or source is one place in the file.
+    const read = new Set();
     const seen = new Set();
     visitEntries(yaml, (entry) => {
-      if (scalarNode(entry.key)?.value.toLowerCase() !== 'volumes') return;
+      if (lowerText(scalarNode(entry.key)) !== 'volumes') return;
       const volumes = resolveNode(entry.value);
-      if (volumes === null || volumes.kind !== 'seq') return;
+      if (volumes === null || volumes.kind !== 'seq' || read.has(volumes)) return;
+      read.add(volumes);
       for (const item of volumes.items) {
-        const source = volumeSource(item);
+        const volume = resolveNode(item);
+        if (volume === null || read.has(volume)) continue;
+        read.add(volume);
+        const source = volumeSource(volume);
         if (source === null || seen.has(source)) continue;
         seen.add(source);
         findings.push({

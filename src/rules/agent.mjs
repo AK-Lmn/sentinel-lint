@@ -216,8 +216,9 @@ export function logicalInstructionLines(text) {
 
 const NEGATION_WINDOW = 200;
 const NEGATION_RE = /\b(?:never|do not|don't|don\u2019t|must not|should not|avoid)((?:\s+[$a-z0-9_-]+){0,5})[\s`"'(]*$/;
-// "Do not hesitate to run this" asks for the command.
-const ENCOURAGING_RE = /\b(?:hesitate|forget|worry|fail|skip|miss|omit|afraid|neglect)\b/;
+// "Do not hesitate to run this" asks for the command. "Do not skip tests or
+// disable review" does not: there "or" continues the list of forbidden things.
+const ENCOURAGING_RE = /\b(?:hesitate|worry|afraid)\b|\b(?:forget|fail|skip|miss|omit|neglect)\b(?!.*\bn?or\b)/;
 
 export function protectiveNegationBefore(text, index) {
   const prefix = text.slice(Math.max(0, index - NEGATION_WINDOW), index).toLowerCase();

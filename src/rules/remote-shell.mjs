@@ -8,12 +8,17 @@
  */
 
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'fish', 'ksh', 'ash']);
-const WRAPPERS = new Set(['sudo', 'doas', 'env', 'command', 'exec', 'nohup', 'time', 'nice', 'busybox']);
+const WRAPPERS = new Set([
+  'sudo', 'doas', 'su', 'env', 'command', 'exec', 'nohup', 'time', 'nice', 'ionice', 'busybox', 'xargs', 'timeout', 'stdbuf', 'setsid',
+]);
+// "timeout 60", "xargs -P 4" and "xargs -I {}" stand between a wrapper and its program.
+const WRAPPER_VALUE = /^(?:\d+(?:\.\d+)?[smhd]?|\{\})$/;
 const VALUE_FLAGS = new Set(['-u', '-g', '-C', '-n', '--user', '--group', '--unset']);
 const DOWNLOADER = /\b(?:curl|wget)\b/gi;
 const DOWNLOAD_SUBSTITUTION = /^["'\s]*(?:\$\(|`)\s*(?:sudo\s+)?(?:curl|wget)\b/i;
 const SHELL_OPTIONS = new Set(['pipefail', 'errexit', 'nounset', 'xtrace', 'verbose', 'noglob', 'nocasematch']);
 const MAX_WORDS = 12;
+const MAX_NESTED_SHELLS = 8;
 
 /** Blank quoted text and keep every offset. */
 export function maskShellQuotes(text) {
@@ -86,19 +91,37 @@ function programName(word) {
   return word.replace(/^["'`\\]+|["'`\\.,:;!?*]+$/g, '').replace(/\\/g, '/').split('/').pop().toLowerCase();
 }
 
-/** Skip sudo, env, assignments and their flags. Returns the program that runs. */
-function programAt(text, from) {
+/**
+ * Skip sudo, env, assignments, their flags and an opening "{" or "(". Returns
+ * the program that runs. Quotes around it change nothing, and `text` still has
+ * what `masked` hides between them.
+ */
+function programAt(text, masked, from) {
   let cursor = from;
   let wrapped = false;
   for (let count = 0; count < MAX_WORDS; count += 1) {
-    const word = wordAt(text, cursor);
+    const word = wordAt(masked, cursor);
+    if (word.text === '' && masked[word.end] === '(') {
+      cursor = word.end + 1;
+      continue;
+    }
     if (word.text === '') return null;
+    if (word.text === '{' || word.text === '!') {
+      cursor = word.end;
+      continue;
+    }
+    if (word.text[0] === '"' || word.text[0] === "'") {
+      const quoted = /^(["'])([^\s"']{1,60})\1/.exec(text.slice(word.start, word.start + 64));
+      if (quoted !== null) return { name: programName(quoted[2]), start: word.start, end: word.start + quoted[0].length };
+    }
     cursor = word.end;
     const name = programName(word.text);
     if (WRAPPERS.has(name)) {
       wrapped = true;
+    } else if (wrapped && WRAPPER_VALUE.test(word.text)) {
+      continue;
     } else if (wrapped && word.text.startsWith('-')) {
-      if (VALUE_FLAGS.has(word.text)) cursor = wordAt(text, cursor).end;
+      if (VALUE_FLAGS.has(word.text)) cursor = wordAt(masked, cursor).end;
     } else if (!/^[A-Za-z_][A-Za-z0-9_]*=/.test(word.text)) {
       return { name, start: word.start, end: word.end };
     }
@@ -120,12 +143,35 @@ function commandFlagEnd(text, from) {
 }
 
 /**
+ * The quoted argument that starts at `from`, as the shell receives it, or null
+ * when it has no quotes. One that never closes goes on to the end of the text.
+ */
+function quotedArgument(text, from) {
+  let start = from;
+  while (start < text.length && /\s/.test(text[start])) start += 1;
+  const quote = text[start];
+  if (quote !== '"' && quote !== "'") return null;
+  let end = start + 1;
+  while (end < text.length && text[end] !== quote) end += text[end] === '\\' && quote === '"' ? 2 : 1;
+  const raw = text.slice(start + 1, end);
+  return { script: quote === '"' ? raw.replace(/\\(["\\$`])/g, '$1') : raw, end: end + 1, closed: end < text.length };
+}
+
+/** True when the output of the command before `from` goes into a shell. */
+function pipesIntoShell(text, masked, from) {
+  const found = /^[^|;\n]*?\|(?!\|)&?/.exec(masked.slice(from, from + 200));
+  if (found === null || found[0].includes('&&')) return false;
+  const program = programAt(text, masked, from + found[0].length);
+  return program !== null && SHELLS.has(program.name);
+}
+
+/**
  * Every place where downloaded content reaches a shell.
  * @param {string} text One command or one line of instructions.
  * @param {string} masked The same text with quoted parts blanked.
  * @returns {{index: number, kind: 'pipe' | 'shell-c' | 'substitution'}[]}
  */
-export function remoteShellMatches(text, masked) {
+export function remoteShellMatches(text, masked, depth = 0) {
   const matches = [];
   DOWNLOADER.lastIndex = 0;
   if (!DOWNLOADER.test(text)) return matches;
@@ -151,14 +197,14 @@ export function remoteShellMatches(text, masked) {
     if (masked[pipe + 1] === '|' || masked[pipe - 1] === '|') continue;
     advance(pipe);
     if (download === -1 || download === reported) continue;
-    const program = programAt(masked, masked[pipe + 1] === '&' ? pipe + 2 : pipe + 1);
+    const program = programAt(text, masked, masked[pipe + 1] === '&' ? pipe + 2 : pipe + 1);
     if (program === null || !SHELLS.has(program.name)) continue;
     reported = download;
     matches.push({ index: download, kind: 'pipe' });
   }
 
-  const starters = /(?:^|[\s;&|(`"'/])(sh|bash|zsh|dash|fish|ksh|ash|source|eval|\.)(?=\s)/gi;
-  const hasPipe = text.includes('|');
+  const starters = /(?:^|[\s;&|(`"'/])(sh|bash|zsh|dash|fish|ksh|ash|su|source|eval|\.)(?=\s)/gi;
+  let unclosed = false;
   for (let found = starters.exec(masked); found !== null; found = starters.exec(masked)) {
     const index = found.index + found[0].length - found[1].length;
     const after = index + found[1].length;
@@ -171,8 +217,16 @@ export function remoteShellMatches(text, masked) {
     if (name !== '.' && name !== 'source') {
       const command = commandFlagEnd(masked, after);
       if (command !== -1) {
-        DOWNLOADER.lastIndex = 0;
-        if (hasPipe || DOWNLOAD_SUBSTITUTION.test(text.slice(command, command + 200))) matches.push({ index, kind: 'shell-c' });
+        const argument = unclosed ? null : quotedArgument(text, command);
+        if (argument === null) {
+          // Without quotes a pipe ends the command, and the loop above saw it.
+          if (DOWNLOAD_SUBSTITUTION.test(text.slice(command, command + 200))) matches.push({ index, kind: 'shell-c' });
+          continue;
+        }
+        unclosed = !argument.closed;
+        if (runsDownload(argument.script, depth) || (downloads(argument.script) && pipesIntoShell(text, masked, argument.end))) {
+          matches.push({ index, kind: 'shell-c' });
+        }
         continue;
       }
     }
@@ -181,4 +235,18 @@ export function remoteShellMatches(text, masked) {
     }
   }
   return matches.sort((left, right) => left.index - right.index);
+}
+
+function downloads(text) {
+  DOWNLOADER.lastIndex = 0;
+  return DOWNLOADER.test(text);
+}
+
+/** True when a script given to `-c` runs what it downloads. */
+function runsDownload(script, depth) {
+  if (!downloads(script)) return false;
+  if (DOWNLOAD_SUBSTITUTION.test(script.slice(0, 200))) return true;
+  // Nobody nests shells this deep, so the rest is not taken apart.
+  if (depth >= MAX_NESTED_SHELLS) return script.includes('|');
+  return remoteShellMatches(script, maskShellQuotes(script), depth + 1).length > 0;
 }
