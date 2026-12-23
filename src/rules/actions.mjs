@@ -17,9 +17,9 @@ import { describeScript, posixShellScope, readWorkflow, reportWorkflowDiagnostic
 const WORKFLOW_GLOBS = [
   '.github/workflows/*.yml',
   '.github/workflows/*.yaml',
-  // A workflow can use a composite action from any directory.
-  '**/action.yml',
-  '**/action.yaml',
+  // Without a slash a glob matches in every directory.
+  'action.yml',
+  'action.yaml',
 ];
 const REPOSITORY_WORKFLOW_GLOBS = ['.github/workflows/*.yml', '.github/workflows/*.yaml'];
 const DOCS = 'docs/rules.md#';

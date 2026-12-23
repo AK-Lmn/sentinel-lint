@@ -15,7 +15,7 @@ A security release. Update if you use sentinel-lint to block pull requests.
 - `agent/shell-override-instruction` and `agent/exfiltration-instruction` missed a command after an apostrophe, after "do not hesitate to", after an earlier forbidden command on the line, and uploads written as `-d@.env` or `--json`.
 - `mcp/plaintext-secret` and `repo/hardcoded-token` missed a repeated `env` key, a password in a URL, a value after `--api-key`, tokens elsewhere in an MCP manifest, and tokens on a long line that also holds the word `example`.
 - A repository with more than 20,000 files could pass with its workflows unread. Workflows, Dockerfiles, agent and MCP files are now read first.
-- Composite actions in folders such as `.github/actions/build` were skipped, and so were actions outside `.github/actions`.
+- Composite actions in folders such as `.github/actions/build` were skipped.
 - Scanning `.github`, `.github/workflows` or one workflow file by path ran no Actions rules.
 - Files in UTF-16 or with one NUL byte, and a `CLAUDE.md` that is a link to another file in the repository, were skipped without a word.
 - The GitHub Action scanned nothing and passed when its own folder was reached through a symbolic link, as on some self-hosted runners.
