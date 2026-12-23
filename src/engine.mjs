@@ -123,7 +123,7 @@ export async function scan(options = {}) {
   const { rules: enabledRules, diagnostics: ruleDiagnostics } = resolveRules(inputRules, config);
   const diagnostics = [...walked.diagnostics.map(({ incomplete: _missing, ...entry }) => entry), ...ruleDiagnostics].slice(0, MAX_DIAGNOSTICS);
   const diagnosticKeys = new Set(diagnostics.map((entry) => `${entry.code}|${entry.ruleId ?? ''}|${entry.message}`));
-  let truncatedDiagnostics = 0;
+  let truncatedDiagnostics = walked.diagnostics.length + ruleDiagnostics.length - diagnostics.length;
   const incomplete = [];
   for (const entry of walked.diagnostics) noteIncomplete(entry);
 

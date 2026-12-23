@@ -486,7 +486,7 @@ export async function run(argv, io = {}) {
     }
     write(
       streams.stderr,
-      `sentinel-lint: internal error: ${error && error.stack ? error.stack : String(error)}\n`,
+      `sentinel-lint: internal error: ${singleLine(error && error.stack ? error.stack : error)}\n`,
     );
     return EXIT_CODES.internal;
   }
