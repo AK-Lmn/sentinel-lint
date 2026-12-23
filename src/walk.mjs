@@ -175,6 +175,16 @@ export async function walkRepository(root, options = {}) {
     diagnostics.push({ code, message, incomplete: true });
   }
 
+  /**
+   * True for a path that was deleted after it was listed. It hides nothing. A
+   * name that is not valid UTF-8 cannot be opened either, and that file exists.
+   */
+  function vanished(error, relative) {
+    if (error.code !== 'ENOENT' || targetStat.isFile() || relative.includes('\ufffd')) return false;
+    diagnostics.push({ code: 'file-vanished', message: `${relative} was deleted during the scan` });
+    return true;
+  }
+
   // Below .github a path has two spellings: from the repository root and from
   // the directory that was asked for. A glob may use either of them.
   let targetPrefix = '';
@@ -205,6 +215,7 @@ export async function walkRepository(root, options = {}) {
       files.push({ path: relative, absolutePath: absolute, name, ext: path.extname(name).toLowerCase(), size, text });
       return true;
     } catch (error) {
+      if (vanished(error, relative)) return false;
       stats.unreadableSkipped += 1;
       notRead('unreadable-file', `could not read ${relative}: ${error.code ?? error.message}`);
       return false;
@@ -247,6 +258,7 @@ export async function walkRepository(root, options = {}) {
     try {
       entries = await fs.readdir(directory, { withFileTypes: true });
     } catch (error) {
+      if (depth > 0 && vanished(error, relativeDirectory)) continue;
       notRead('unreadable-directory', `could not read directory ${relativeDirectory || '.'}: ${error.code ?? error.message}`);
       continue;
     }

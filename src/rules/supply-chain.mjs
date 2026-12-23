@@ -180,8 +180,11 @@ export const gitUrlDependencyRule = defineRule({
 });
 
 const NPMRC_ENTRY_RE = /^([ \t]*)([^=\s;#]+)[ \t]*=[ \t]*(.*)$/;
-// npm reads 0 as false.
-const NPMRC_FALSE = new Set(['false', '0']);
+
+/** npm turns these words and every spelling of zero into false. */
+function isNpmrcFalse(value) {
+  return ['false', 'null', 'undefined'].includes(value.toLowerCase()) || (value !== '' && Number(value) === 0);
+}
 
 /**
  * Value of an .npmrc entry without its trailing comment and quotes. npm's ini
@@ -226,7 +229,7 @@ export const npmrcStrictSslOffRule = defineRule({
       const value = npmrcValue(match[3]);
       const position = { line: lines[index].line, column: lines[index].column + match[1].length + 1 };
 
-      if (key === 'strict-ssl' && NPMRC_FALSE.has(value.toLowerCase())) {
+      if (key === 'strict-ssl' && isNpmrcFalse(value)) {
         findings.push({
           ...position,
           message: 'strict-ssl=false turns off TLS certificate verification for npm. Remove it, or set cafile for a private certificate authority.',

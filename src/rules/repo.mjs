@@ -24,22 +24,53 @@ const MARKUP_GLOBS = ['**/*.html', '**/*.htm', '**/*.vue', '**/*.svelte'];
 const REGEX_BEFORE = new Set(['(', ',', '=', ':', '[', '!', '&', '|', '?', '{', ';', '+', '-', '*', '%', '~', '^']);
 const REGEX_KEYWORD = /(?:^|[^\w$.])(?:return|typeof|case|in|of|delete|void|throw|new|else|do|await|yield)$/;
 
-/** End of a regular expression literal that starts at `start`, or -1. */
-function regexLiteralEnd(text, start) {
+const MAX_REGEX_LENGTH = 2000;
+
+/** True when a "/" at `start` can begin a regular expression literal. */
+function mayStartRegex(text, start) {
   let previous = start - 1;
   while (previous >= 0 && (text[previous] === ' ' || text[previous] === '\t')) previous -= 1;
   const lineStart = previous < 0 || text[previous] === '\n';
-  if (!lineStart && !REGEX_BEFORE.has(text[previous]) && !REGEX_KEYWORD.test(text.slice(Math.max(0, previous - 11), previous + 1))) return -1;
-  let inClass = false;
-  for (let index = start + 1; index < text.length && index - start < 2000; index += 1) {
-    const char = text[index];
-    if (char === '\n') return -1;
-    if (char === '\\') index += 1;
-    else if (char === '[') inClass = true;
-    else if (char === ']') inClass = false;
-    else if (char === '/' && !inClass) return index + 1;
+  // "a++ / 2" and "a-- / 2" are divisions.
+  if ((text[previous] === '+' || text[previous] === '-') && text[previous - 1] === text[previous]) return false;
+  return lineStart || REGEX_BEFORE.has(text[previous]) || REGEX_KEYWORD.test(text.slice(Math.max(0, previous - 11), previous + 1));
+}
+
+/**
+ * Find where the regular expression literals of a text end. The returned
+ * function takes the offset of a "/" and gives the offset after the closing
+ * one, or -1. Every line is read once from its end, so a line full of slashes
+ * that never close stays cheap. Offsets have to be asked for in order.
+ */
+function regexLiteralEnds(text) {
+  let from = 0;
+  let lineEnd = -1;
+  // For every offset: where a literal closes when it is read from there on,
+  // outside and inside of a character class.
+  let outside = null;
+  let inside = null;
+
+  function readLine(start) {
+    from = start;
+    lineEnd = text.indexOf('\n', start);
+    if (lineEnd === -1) lineEnd = text.length;
+    const length = lineEnd - from;
+    outside = new Int32Array(length + 2).fill(-1);
+    inside = new Int32Array(length + 2).fill(-1);
+    for (let at = length - 1; at >= 0; at -= 1) {
+      const char = text[from + at];
+      const next = char === '\\' ? at + 2 : at + 1;
+      outside[at] = char === '/' ? from + at + 1 : char === '[' ? inside[next] : outside[next];
+      inside[at] = char === ']' ? outside[next] : inside[next];
+    }
   }
-  return -1;
+
+  return (start) => {
+    if (!mayStartRegex(text, start)) return -1;
+    if (start >= lineEnd) readLine(start);
+    const end = outside[start + 1 - from];
+    return end - start > MAX_REGEX_LENGTH ? -1 : end;
+  };
 }
 
 /**
@@ -51,6 +82,7 @@ function regexLiteralEnd(text, start) {
  */
 export function maskJsSource(text, options = {}) {
   const maskStrings = options.strings === true;
+  const regexLiteralEnd = regexLiteralEnds(text);
   const out = [];
   let copied = 0;
   // One entry per open template placeholder: its unclosed "{" count.
@@ -105,7 +137,7 @@ export function maskJsSource(text, options = {}) {
         index = end;
         continue;
       }
-      const end = regexLiteralEnd(text, index);
+      const end = regexLiteralEnd(index);
       if (end !== -1) {
         if (maskStrings) blank(index + 1, end - 1);
         index = end;

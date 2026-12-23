@@ -8,7 +8,7 @@
 
 import { defineRule } from '../rule-api.mjs';
 import { YAML_TRUE_WORDS, readYamlFile } from './yaml-file.mjs';
-import { readYaml, resolveNode, scalarNode, scalarOffset, visitEntries } from './yaml-reader.mjs';
+import { lowerWord, readYaml, resolveNode, scalarNode, scalarOffset, visitEntries } from './yaml-reader.mjs';
 
 const DOCS = 'docs/rules.md#';
 const KUBERNETES_GLOBS = ['k8s', 'manifests', 'deploy', 'charts'].flatMap((directory) => [
@@ -19,6 +19,7 @@ const MAX_FINDINGS_PER_FILE = 100;
 
 // Every container can merge the same long chain of mappings.
 const MAX_MERGE_STEPS = 1_000_000;
+const BOOLEAN_TAGS = new Set(['!!bool', '!<tag:yaml.org,2002:bool>']);
 const PRIVILEGED_FLAG_RE = /(?:^|[\s"',[])(--privileged)(?:=(?:true|t|1))?(?=$|[\s"',\]])/gi;
 
 /**
@@ -146,8 +147,8 @@ export const privilegedContainerRule = defineRule({
           steps += settings.steps;
           for (const setting of settings.found) {
             const value = scalarNode(setting.value);
-            // Kubernetes rejects a quoted "true", it is not a boolean.
-            if (value?.style !== 'plain' || !YAML_TRUE_WORDS.has(value.value.trim().toLowerCase())) continue;
+            // Kubernetes rejects a quoted "true", unless a tag makes it a boolean.
+            if (value === null || (value.style !== 'plain' && !BOOLEAN_TAGS.has(value.tag)) || !YAML_TRUE_WORDS.has(lowerWord(value))) continue;
             add(yaml, scalarOffset(scalarNode(setting.key), 0), 'This securityContext sets privileged: true. Remove it and grant only the capabilities the workload needs.');
           }
         } else if (name === 'command' || name === 'args') {

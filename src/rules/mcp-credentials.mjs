@@ -20,6 +20,12 @@ const HEADER_NAME_RE = /(?:authorization|proxy-authorization|api-key|x-api-key|x
 const HEADER_ARG_RE = /^(?:--?h(?:eader)?[= ])?\s*((?:proxy-)?authorization|(?:x-)?api-key|x-auth-token)\s*:\s*(?:(?:bearer|basic|token)\s+)?(\S+)$/i;
 const SECRET_FLAG_RE = /(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key)$/i;
 const ASSIGNMENT_RE = /^(?:--?)?([A-Za-z][\w-]*)=(\S+)$/;
+// "--no-password" and "--max-token" take no secret.
+const NEGATED_FLAG_RE = /^-{1,2}(?:no|not|use|with|without|enable|disable|allow|require|skip|ignore|hide|show|has|is|max|min|num)[-_]/i;
+// The name of an environment variable, or of a secret that is kept elsewhere.
+const SECRET_NAME_RE = /^(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|[a-z]+(?:[-_.][a-z]+)+|(?:id|env|src|file)=.*)$/;
+const CONNECTION_PASSWORD_RE = /:\/\/([^\s/?#@:]*):([^\s/?#@]+)@(\[[^\]\s]*\]|[^\s/?#:,]*)/;
+const LOCAL_HOST_RE = /^(?:localhost|127(?:\.\d+){3}|\[::1\]|0\.0\.0\.0|host\.docker\.internal)?$/i;
 const MIN_ARGUMENT_SECRET = 8;
 
 function isTemplated(value) {
@@ -38,9 +44,36 @@ function isLiteralArgument(value) {
     !/[\s$]/.test(value) &&
     !isTemplated(value) &&
     !isPlaceholderSecret(value) &&
+    !SECRET_NAME_RE.test(value) &&
     !looksLikePathOrEndpoint(value) &&
     !looksLikePlaceholderLine(value)
   );
+}
+
+function decoded(text) {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
+}
+
+/** True for a template, a placeholder, or a name such as "PASSWORD" in capitals. */
+function isSamplePassword(password) {
+  const text = decoded(password);
+  return isTemplated(text) || /^[A-Z][A-Z_]*$/.test(text) || text.startsWith('$') || isPlaceholderSecret(text) || looksLikePlaceholderLine(text);
+}
+
+/**
+ * True for a connection string with a password, as in
+ * "postgresql://user:password@host/db". The defaults of a database on the same
+ * machine, such as "postgres:postgres@localhost", protect nothing.
+ */
+function hasConnectionPassword(value) {
+  const found = CONNECTION_PASSWORD_RE.exec(value);
+  if (found === null) return false;
+  const [, user, password, host] = found;
+  return !isSamplePassword(password) && decoded(password) !== decoded(user) && !/^pass(?:word)?$/i.test(password) && !LOCAL_HOST_RE.test(host);
 }
 
 /**
@@ -56,7 +89,7 @@ export function collectMcpCredentials(server) {
       if (value === null) continue;
       // A real token stays a leak next to a template, or as its default.
       const tokenKind = tokenKindOf(value);
-      if (tokenKind === null) {
+      if (tokenKind === null && !hasConnectionPassword(value)) {
         if (!isSecretishName(entry.key)) continue;
         if (isPlaceholderSecret(value) || looksLikePathOrEndpoint(value) || isTemplated(value)) continue;
       }
@@ -90,7 +123,7 @@ export function collectMcpCredentials(server) {
           if (!isSecretishName(name) || parameter.length === 0 || isPlaceholderSecret(parameter)) continue;
           found.push({ place: 'query', name, node: member.value, tokenKind: null, value, field });
         }
-        if (url.password !== '' && !isPlaceholderSecret(url.password) && !looksLikePlaceholderLine(url.password)) {
+        if (url.password !== '' && !isSamplePassword(url.password)) {
           found.push({ place: 'userinfo', name: field, node: member.value, tokenKind: null, value, field });
         }
       }
@@ -107,15 +140,15 @@ export function collectMcpCredentials(server) {
       if (arg.value === null) continue;
       const value = arg.value;
       const tokenKind = tokenKindOf(value);
-      let literal = tokenKind !== null;
+      let literal = tokenKind !== null || hasConnectionPassword(value);
       if (!literal) {
         const assignment = ASSIGNMENT_RE.exec(value);
         const header = HEADER_ARG_RE.exec(value);
         const flag = args[arg.index - 1]?.value ?? '';
         literal =
-          (assignment !== null && SECRET_FLAG_RE.test(assignment[1]) && isLiteralArgument(assignment[2])) ||
+          (assignment !== null && !NEGATED_FLAG_RE.test(value) && SECRET_FLAG_RE.test(assignment[1]) && isLiteralArgument(assignment[2])) ||
           (header !== null && isLiteralArgument(header[2])) ||
-          (/^--?[A-Za-z][\w-]*$/.test(flag) && SECRET_FLAG_RE.test(flag) && isLiteralArgument(value));
+          (/^--?[A-Za-z][\w-]*$/.test(flag) && !NEGATED_FLAG_RE.test(flag) && SECRET_FLAG_RE.test(flag) && isLiteralArgument(value));
       }
       if (literal) found.push({ place: 'arg', name: String(arg.index + 1), node: arg.node, tokenKind, value });
     }
