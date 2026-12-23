@@ -32,11 +32,67 @@ const INPUTS = {
   'open JSON lists': ['mcp.json', fill('[')],
 };
 
-for (const [name, [file, text]] of Object.entries(INPUTS)) {
+// Close to the largest file that is read. Each of these took minutes, or would
+// never have ended. The third value says that the scan has to report its limit.
+const HALF = 450_000;
+const lines = (text, size = HALF) => text.repeat(Math.floor(size / text.length));
+const numbered = (line, count) => Array.from({ length: Math.floor(count) }, (_, index) => line(index)).join('');
+const W = '.github/workflows/a.yml';
+const JOBS = 'on: push\npermissions: {}\njobs:\n';
+const MANY_NAMES = `x: &x {${numbered((i) => `A${i}: 1, `, HALF / 10)}}\n`;
+const RUN = `${HEAD}      - run: |\n          `;
+const TITLE = '${{ github.event.issue.title }}';
+
+const LARGE_INPUTS = {
+  'runner labels that double with every alias': [
+    W, `x0: &x0 {labels: a}\n${numbered((i) => `x${i + 1}: &x${i + 1} {labels: *x${i}, labels: *x${i}}\n`, 40)}${JOBS}  a:\n    runs-on: *x40\n    steps: [{run: a}]\n`,
+  ],
+  'one list of labels for many jobs': [W, `x: &x [${lines('a, ')}]\n${JOBS}${numbered((i) => `  j${i}: {runs-on: *x, steps: [{run: a}]}\n`, HALF / 45)}`],
+  'many alternatives with many properties': [W, `${RUN}\${{ (${lines('a||')}a)${lines('.b')} }}\n`],
+  'shorter alternatives with properties': [W, `${RUN}${lines(`\${{ (${lines('a||', 9000)}a)${lines('.b', 9000)} }} `)}\n`],
+  'one env for many steps': [W, `${MANY_NAMES}${HEAD}${lines('      - {run: a, env: *x}\n')}`, true],
+  'one with for many steps': [W, `${MANY_NAMES}${HEAD}${lines('      - {uses: a, with: *x}\n')}`, true],
+  'one env for many jobs': [W, `${MANY_NAMES}${JOBS}${numbered((i) => `  j${i}: {env: *x, steps: [{run: a}]}\n`, HALF / 45)}`, true],
+  'one env repeated in a step': [W, `${MANY_NAMES}${HEAD}      - run: a\n${lines('        env: *x\n')}`, true],
+  'one env repeated in the file': [W, `${MANY_NAMES}${lines('env: *x\n')}${HEAD}      - run: a\n`, true],
+  'one long value for many names': [W, `x: &x "${lines(`${TITLE} `)}"\n${HEAD}      - run: a\n        env:\n${numbered((i) => `          A${i}: *x\n`, HALF / 18)}`, true],
+  'one list of jobs repeated': [W, `x: &x {${lines('a: 1, ')}}\n${lines('jobs: *x\n')}`, true],
+  'one long action name': [W, `x: &x "${lines('a/')}"\n${HEAD}${lines('      - uses: *x\n')}`, true],
+  'a long shell for many steps': [W, `on: push\ndefaults: {run: {shell: "${lines('a ')}"}}\njobs:\n  a:\n    steps:\n${lines('      - run: a\n')}`],
+  'expressions that never close': [W, `${RUN}${TITLE} ${lines('${{ github ', 2 * HALF)}\n`],
+  'expressions with an odd number of quotes': [W, `${RUN}${TITLE} ${lines("${{ ' }} ' ", 2 * HALF)}\n`],
+  'braces under a plain value': [W, lines('k: a\n}}\n', 2 * HALF), true],
+  'many tainted names and many commands': [W, `${HEAD}      - env: {${numbered((i) => `T${i}: "${TITLE}", `, HALF / 42)}}\n        run: |\n          ${lines('A=$T1;')}\n`, true],
+  'a default that never closes': ['compose.yml', `services: {a: {privileged: "\${${lines('A', 2 * HALF)}"}}\n`],
+  'a default value that never closes': ['compose.yml', `services: {a: {privileged: "\${a-${lines('a', 2 * HALF)}"}}\n`],
+  'nested defaults': ['compose.yml', `services: {a: {privileged: "${lines('${a:-')}true${lines('}', HALF / 5)}"}}\n`],
+  'one long value for many settings': ['compose.yml', `x: &x "${lines('${a:-b}')}"\n${lines('privileged: *x\n')}`],
+  'one list of volumes used many times': ['compose.yml', `x: &x [${lines('a, ')}]\n${lines('volumes: *x\n')}`],
+  'one volume used many times': ['compose.yml', `x: &x "${lines('/a')}"\nvolumes: [${lines('*x, ')}]\n`],
+  'here-documents that never end': ['Dockerfile', `FROM a\n${lines('RUN <<a\n', 2 * HALF)}`],
+  'indented here-documents that never end': ['Dockerfile', `FROM a\n${lines('RUN <<-a\n', 2 * HALF)}`],
+  'digits before a here-document': ['Dockerfile', `FROM a\nRUN sh ${lines('1', 2 * HALF)} <<a\na\n`],
+  'scripts in scripts': ['Dockerfile', `FROM a\nRUN curl ${lines('sh -c "sh -c \'', 2 * HALF)}\n`],
+  'regular expressions that never close': ['a.js', lines(' /[', 2 * HALF)],
+};
+
+function staysFast(name, [file, text, limited = false]) {
   test(`stays fast: ${name}`, async (t) => {
     const started = process.cpuUsage();
-    await scanTree(t, { [file]: text });
+    const result = await scanTree(t, { [file]: text });
     const used = process.cpuUsage(started);
     assert.ok((used.user + used.system) / 1000 < LIMIT_MS);
+    const codes = result.incomplete.map((entry) => entry.code);
+    assert.equal(codes.includes('security-file-too-large'), false);
+    if (limited) assert.ok(codes.some((code) => code.endsWith('work-limit')));
   });
 }
+for (const [name, input] of [...Object.entries(INPUTS), ...Object.entries(LARGE_INPUTS)]) staysFast(name, input);
+
+test('ordinary use of aliases stays far below the limits', async (t) => {
+  const env = `x: &env {${numbered((i) => `NAME_${i}: "value ${i}", `, 40)}}\n`;
+  const steps = `y: &steps [${numbered((i) => `{name: "step ${i}", env: *env, run: "npm run task-${i}"}, `, 20)}]\n`;
+  const jobs = numbered((i) => `  job-${i}: {runs-on: ubuntu-latest, env: *env, steps: *steps}\n`, 40);
+  const result = await scanTree(t, { [W]: `${env}${steps}${JOBS}${jobs}` });
+  assert.equal(result.complete, true);
+});

@@ -4,6 +4,7 @@
  */
 
 import { spawnSync } from 'node:child_process';
+import { promises } from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chmod, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
@@ -199,6 +200,30 @@ test('a link out of the scan root is never read and leaves the scan incomplete',
   assert.deepEqual(result.files.map((file) => file.path), ['a.txt']);
   assert.deepEqual(result.incomplete.map((entry) => entry.code), ['security-file-link']);
   assert.ok(result.diagnostics.some((entry) => entry.code === 'dangling-link'));
+});
+
+/** Make every stat of a file with this ending fail as if the file were gone. */
+function loseFile(t, ending) {
+  const { stat } = promises;
+  t.mock.method(promises, 'stat', async (file, ...rest) => {
+    if (!String(file).endsWith(ending)) return stat(file, ...rest);
+    throw Object.assign(new Error('gone'), { code: 'ENOENT' });
+  });
+}
+
+test('a file that disappears during the scan does not make it incomplete', async (t) => {
+  const root = await makeTree(t, { 'a.txt': 'a\n', 'cache.tmp': 'b\n', [WORKFLOW]: UNSAFE });
+  loseFile(t, 'cache.tmp');
+  const result = await scan({ root });
+  assert.equal(result.complete, true);
+  assert.deepEqual(result.files.map((file) => file.path), [WORKFLOW, 'a.txt']);
+  assert.ok(result.diagnostics.some((entry) => entry.code === 'file-vanished'));
+});
+
+test('a name that is not valid UTF-8 does not pass as a deleted file', async (t) => {
+  const root = await makeTree(t, { 'a\ufffd.yml': 'a\n' });
+  loseFile(t, '\ufffd.yml');
+  assert.deepEqual((await scan({ root })).incomplete.map((entry) => entry.code), ['unreadable-file']);
 });
 
 test('UTF-16 text and a stray NUL are read, binary data is not', async (t) => {
