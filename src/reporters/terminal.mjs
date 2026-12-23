@@ -6,6 +6,7 @@
  * a string so the CLI owns the stream and the tests can assert on the text.
  */
 
+import { singleLine } from '../text.mjs';
 import { VERSION } from '../version.mjs';
 
 const ANSI = Object.freeze({
@@ -35,8 +36,12 @@ function paint(enabled, code, text) {
  * A file name or manifest key can carry ANSI escapes, carriage returns or
  * other terminal control sequences, and the reporter must not execute them.
  */
-function clean(text) {
-  return String(text ?? '').replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ');
+const clean = singleLine;
+
+/** A path at the start of a line must not read as a "::command::" of a runner. */
+function cleanPath(filePath) {
+  const text = clean(filePath);
+  return text.trimStart().startsWith('::') ? `./${text}` : text;
 }
 
 function plural(count, singular, pluralForm) {
@@ -88,7 +93,7 @@ export function formatTerminal(result, options = {}) {
     if (finding.file !== currentFile) {
       if (currentFile !== null) out.push('');
       currentFile = finding.file;
-      out.push(paint(color, ANSI.bold, clean(currentFile ?? '(repository)')));
+      out.push(paint(color, ANSI.bold, cleanPath(currentFile ?? '(repository)')));
     }
     const position = `${finding.line}:${finding.column}`.padEnd(9);
     const severity = finding.severity.toUpperCase().padEnd(8);
@@ -134,10 +139,21 @@ export function formatTerminal(result, options = {}) {
   }
   out.push(summaryParts.join(', '));
 
-  if (result.diagnostics.length > 0) {
-    out.push(paint(color, ANSI.gray, `${result.diagnostics.length} ${plural(result.diagnostics.length, 'diagnostic')}`));
+  const incomplete = result.incomplete ?? [];
+  if (incomplete.length > 0) {
+    out.push(paint(color, ANSI.red, `INCOMPLETE SCAN: ${incomplete.length} ${plural(incomplete.length, 'part')} of this repository could not be checked`));
+    for (const reason of incomplete.slice(0, quiet ? 3 : 10)) {
+      out.push(`  ${clean(reason.code)}: ${clean(reason.message)}`);
+    }
+    if (incomplete.length > (quiet ? 3 : 10)) out.push(`  ... ${incomplete.length - (quiet ? 3 : 10)} more`);
+  }
+
+  const listed = new Set(incomplete.map((reason) => `${reason.code}|${reason.message}`));
+  const diagnostics = result.diagnostics.filter((diagnostic) => !listed.has(`${diagnostic.code}|${diagnostic.message}`));
+  if (diagnostics.length > 0) {
+    out.push(paint(color, ANSI.gray, `${diagnostics.length} ${plural(diagnostics.length, 'diagnostic')}`));
     if (!quiet) {
-      for (const diagnostic of result.diagnostics.slice(0, 10)) {
+      for (const diagnostic of diagnostics.slice(0, 10)) {
         out.push(
           paint(
             color,
@@ -146,8 +162,8 @@ export function formatTerminal(result, options = {}) {
           ),
         );
       }
-      if (result.diagnostics.length > 10) {
-        out.push(paint(color, ANSI.gray, `  ... ${result.diagnostics.length - 10} more`));
+      if (diagnostics.length > 10) {
+        out.push(paint(color, ANSI.gray, `  ... ${diagnostics.length - 10} more`));
       }
     }
   }

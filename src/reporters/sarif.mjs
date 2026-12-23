@@ -11,6 +11,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import { escapeJsonLog } from '../text.mjs';
 import { VERSION } from '../version.mjs';
 
 export const SARIF_SCHEMA = 'https://json.schemastore.org/sarif-2.1.0.json';
@@ -116,6 +117,11 @@ function sarifRule(rule) {
   return descriptor;
 }
 
+/** Viewers turn "[text](target)" in a message into a link. */
+function messageText(text) {
+  return String(text).replace(/\]\(/g, '] (');
+}
+
 function sarifLocation(file, line, column, endLine, endColumn) {
   return {
     physicalLocation: {
@@ -135,7 +141,7 @@ function sarifResult(finding, ruleIndex) {
   const relatedLocations = (finding.related ?? []).map((entry, index) => ({
     id: index + 1,
     ...sarifLocation(entry.file, entry.line, entry.column, entry.endLine, entry.endColumn),
-    message: { text: entry.message },
+    message: { text: messageText(entry.message) },
     ...(entry.kind === undefined ? {} : { properties: { kind: entry.kind } }),
   }));
 
@@ -143,7 +149,7 @@ function sarifResult(finding, ruleIndex) {
     ruleId: finding.ruleId,
     ...(ruleIndex === undefined ? {} : { ruleIndex }),
     level: LEVEL_BY_SEVERITY[finding.severity] ?? 'warning',
-    message: { text: finding.message },
+    message: { text: messageText(finding.message) },
     locations: [location],
     ...(relatedLocations.length === 0 ? {} : { relatedLocations }),
     partialFingerprints: {
@@ -170,9 +176,11 @@ export function toSarif(result, options = {}) {
   const rules = [...result.rules].sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
   const indexById = new Map(rules.map((rule, index) => [rule.id, index]));
 
+  const incomplete = result.incomplete ?? [];
+  const missing = new Set(incomplete.map((reason) => `${reason.code}|${reason.message}`));
   const notifications = result.diagnostics.map((diagnostic) => ({
-    level: 'warning',
-    message: { text: diagnostic.message },
+    level: missing.has(`${diagnostic.code}|${diagnostic.message}`) ? 'error' : 'warning',
+    message: { text: messageText(diagnostic.message) },
     descriptor: { id: diagnostic.code },
     properties: { ...(diagnostic.ruleId === undefined ? {} : { ruleId: diagnostic.ruleId }) },
   }));
@@ -192,11 +200,12 @@ export function toSarif(result, options = {}) {
         },
         invocations: [
           {
-            executionSuccessful: result.stats.ruleErrors === 0,
+            executionSuccessful: result.stats.ruleErrors === 0 && incomplete.length === 0,
             endTimeUtc: new Date(0).toISOString(),
             toolExecutionNotifications: notifications,
             properties: {
               filesScanned: result.summary.filesScanned,
+              complete: incomplete.length === 0,
               suppressed: result.summary.suppressed,
             },
           },
@@ -218,5 +227,5 @@ export function toSarif(result, options = {}) {
  * @returns {string}
  */
 export function formatSarif(result, options = {}) {
-  return `${JSON.stringify(toSarif(result, options), null, 2)}\n`;
+  return `${escapeJsonLog(JSON.stringify(toSarif(result, options), null, 2))}\n`;
 }

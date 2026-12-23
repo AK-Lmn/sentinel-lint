@@ -1,0 +1,35 @@
+/**
+ * Inputs that made an earlier version run for minutes. The sizes are small and
+ * the limit is wide, so only a scan that is not linear can fail here.
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { scanTree } from './helpers.mjs';
+
+const SIZE = 200_000;
+const LIMIT_MS = 20_000;
+const fill = (text) => text.repeat(Math.ceil(SIZE / text.length));
+const HEAD = 'on: issue_comment\npermissions: {}\njobs:\n  a:\n    steps:\n';
+
+const INPUTS = {
+  'blanks in an instruction file': ['CLAUDE.md', `${fill(' ')}x\n`],
+  'many downloads in an instruction file': ['CLAUDE.md', `${fill('curl ')}\n`],
+  'open expressions': ['.github/workflows/a.yml', `${HEAD}      - run: |\n          ${fill('${{ ')}\n`],
+  'open flow lists': ['.github/workflows/a.yml', `on: push\nx: ${fill('[')}`],
+  'aliases': ['.github/workflows/a.yml', `${HEAD}      - run: &x a\n${fill('      - run: *x\n')}`],
+  'downloads in a Dockerfile': ['Dockerfile', `FROM a\nRUN ${fill('curl ')}\n`],
+  'nested exec calls': ['a.js', `child_process ${fill('exec(')}`],
+  'eval calls': ['a.js', fill('eval(')],
+  'placeholder tokens': ['a.txt', fill(`AKIA${'A'.repeat(16)} example `)],
+  'open JSON lists': ['mcp.json', fill('[')],
+};
+
+for (const [name, [file, text]] of Object.entries(INPUTS)) {
+  test(`stays fast: ${name}`, async (t) => {
+    const started = process.cpuUsage();
+    await scanTree(t, { [file]: text });
+    const used = process.cpuUsage(started);
+    assert.ok((used.user + used.system) / 1000 < LIMIT_MS);
+  });
+}

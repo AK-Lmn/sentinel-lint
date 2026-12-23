@@ -14,6 +14,21 @@ import { loadBuiltinRules } from './rules/index.mjs';
 import { walkRepository } from './walk.mjs';
 
 const MAX_DIAGNOSTICS = 100;
+const MAX_INCOMPLETE_REASONS = 100;
+// Diagnostics after which a finding may be missing. Every one of them keeps
+// the scan from counting as a pass.
+const INCOMPLETE_CODES = new Set([
+  'rule-error',
+  'rule-match-error',
+  'invalid-finding',
+  'workflow-parser-work-limit',
+  'shell-parser-work-limit',
+  'shell-parser-depth-limit',
+  'mcp-server-analysis-error',
+  'json-depth-limit',
+  'yaml-work-limit',
+  'call-scan-work-limit',
+]);
 const MAX_RELATED_EVIDENCE_PER_FINDING = 64;
 const MAX_RELATED_EVIDENCE_PER_SCAN = 512;
 const RELATED_KIND_PATTERN = /^[a-z0-9/-]+$/;
@@ -106,14 +121,22 @@ export async function scan(options = {}) {
   });
 
   const { rules: enabledRules, diagnostics: ruleDiagnostics } = resolveRules(inputRules, config);
-  const diagnostics = [...walked.diagnostics, ...ruleDiagnostics];
+  const diagnostics = [...walked.diagnostics.map(({ incomplete: _missing, ...entry }) => entry), ...ruleDiagnostics].slice(0, MAX_DIAGNOSTICS);
   const diagnosticKeys = new Set(diagnostics.map((entry) => `${entry.code}|${entry.ruleId ?? ''}|${entry.message}`));
   let truncatedDiagnostics = 0;
+  const incomplete = [];
+  for (const entry of walked.diagnostics) noteIncomplete(entry);
+
+  function noteIncomplete({ incomplete: missing, ...entry }) {
+    if (missing !== true && !INCOMPLETE_CODES.has(entry.code)) return;
+    if (incomplete.length < MAX_INCOMPLETE_REASONS) incomplete.push(entry);
+  }
 
   function pushDiagnostic(entry) {
     const key = `${entry.code}|${entry.ruleId ?? ''}|${entry.message}`;
     if (diagnosticKeys.has(key)) return;
     diagnosticKeys.add(key);
+    noteIncomplete(entry);
     if (diagnostics.length >= MAX_DIAGNOSTICS) {
       truncatedDiagnostics += 1;
       return;
@@ -494,6 +517,8 @@ export async function scan(options = {}) {
     findings,
     diagnostics,
     diagnosticsTruncated: truncatedDiagnostics,
+    complete: incomplete.length === 0,
+    incomplete,
     stats: { ...walked.stats, ...stats },
     summary: {
       filesScanned: walked.stats.filesScanned,
@@ -501,6 +526,7 @@ export async function scan(options = {}) {
       suppressed: stats.suppressed,
       ruleErrors: stats.ruleErrors,
       diagnostics: diagnostics.length,
+      complete: incomplete.length === 0,
       bySeverity,
       durationMs: Date.now() - startedAt,
     },

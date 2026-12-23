@@ -4,13 +4,13 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { ConfigError, loadConfig } from '../src/config.mjs';
-import { EXIT_CODES, isDirectInvocation, loadRulesForScan } from '../src/cli.mjs';
+import { EXIT_CODES, exitCodeFor, incompleteNotice, isDirectInvocation, loadRulesForScan } from '../src/cli.mjs';
 import { scan } from '../src/engine.mjs';
 import { assertValidGlob } from '../src/globs.mjs';
 import { PluginError } from '../src/plugins.mjs';
 import { formatReport, toSarif } from '../src/reporters/index.mjs';
 import { artifactUri } from '../src/reporters/sarif.mjs';
-import { meetsThreshold } from '../src/rule-api.mjs';
+import { escapeJsonLog, singleLine } from '../src/text.mjs';
 import { VERSION } from '../src/version.mjs';
 
 export class ActionInputError extends Error {
@@ -269,6 +269,7 @@ export async function parseActionInputs(env, cwd = process.cwd()) {
   return {
     workspace,
     scanTarget,
+    requestedTarget: path.resolve(cwd, scanPathInput),
     targetIsFile: targetStat.isFile(),
     configPath,
     format: formatInput,
@@ -281,14 +282,16 @@ export async function parseActionInputs(env, cwd = process.cwd()) {
 }
 
 export function escapeSummaryCell(value) {
-  return String(value)
+  return singleLine(value)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/\|/g, '&#124;')
     .replace(/\[/g, '&#91;')
     .replace(/\]/g, '&#93;')
-    .replace(/[\r\n]+/g, ' ');
+    .replace(/[\\`*_~]/g, (char) => `&#${char.charCodeAt(0)};`)
+    .replace(/:\/\//g, '&#58;//')
+    .replace(/\bwww\./gi, 'www&#46;');
 }
 
 export function buildStepSummary(result, inputs, exitCode) {
@@ -298,6 +301,14 @@ export function buildStepSummary(result, inputs, exitCode) {
     `**${result.summary.findings} ${result.summary.findings === 1 ? 'finding' : 'findings'}** in **${result.summary.filesScanned} ${result.summary.filesScanned === 1 ? 'file' : 'files'}**. Threshold \`${inputs.failOn}\`. Exit code \`${exitCode}\`.`,
     '',
   ];
+
+  const incomplete = result.incomplete ?? [];
+  if (incomplete.length > 0) {
+    lines.push('**The scan is incomplete. This is not a pass.**', '');
+    for (const reason of incomplete.slice(0, 10)) lines.push(`- ${escapeSummaryCell(reason.code)}: ${escapeSummaryCell(reason.message)}`);
+    if (incomplete.length > 10) lines.push(`- ${incomplete.length - 10} more`);
+    lines.push('');
+  }
 
   if (result.findings.length === 0) {
     lines.push('No findings were reported by the active rules.', '');
@@ -350,7 +361,9 @@ async function performScan(inputs, cwd) {
   };
 
   const rules = await loadRulesForScan(configResult, inputs.extra.plugins);
-  const result = await scan({ root: inputs.scanTarget, config, rules });
+  // The rules go by the name of a file, so a link keeps the name it was given.
+  const root = inputs.targetIsFile ? inputs.requestedTarget : inputs.scanTarget;
+  const result = await scan({ root, config, rules });
   return { configResult, result };
 }
 
@@ -366,15 +379,15 @@ function sarifReport(result, inputs) {
     if (prefix !== '') {
       for (const run of log.runs) {
         for (const entry of run.results ?? []) {
-          const location = entry.locations?.[0]?.physicalLocation?.artifactLocation;
-          if (location !== undefined && typeof location.uri === 'string') {
-            location.uri = `${prefix}/${location.uri}`;
+          for (const place of [...(entry.locations ?? []), ...(entry.relatedLocations ?? [])]) {
+            const location = place.physicalLocation?.artifactLocation;
+            if (location !== undefined && typeof location.uri === 'string') location.uri = `${prefix}/${location.uri}`;
           }
         }
       }
     }
   }
-  return `${JSON.stringify(log, null, 2)}\n`;
+  return `${escapeJsonLog(JSON.stringify(log, null, 2))}\n`;
 }
 
 export async function runGitHubAction(env = process.env, io = {}) {
@@ -385,6 +398,7 @@ export async function runGitHubAction(env = process.env, io = {}) {
   let exitCode = EXIT_CODES.ok;
   let findingsCount = 0;
   let sarifOutput = '';
+  let complete = false;
 
   try {
     if (!isSupportedNodeVersion(process.versions.node)) {
@@ -394,12 +408,12 @@ export async function runGitHubAction(env = process.env, io = {}) {
     const inputs = await parseActionInputs(env, cwd);
     const { configResult, result } = await performScan(inputs, cwd);
     for (const warning of configResult.warnings) {
-      write(stderr, `sentinel-lint: warning: ${warning}\n`);
+      write(stderr, `sentinel-lint: warning: ${singleLine(warning)}\n`);
     }
 
     findingsCount = result.summary.findings;
-    const failing = result.findings.some((finding) => meetsThreshold(finding.severity, inputs.cliFailOn));
-    exitCode = failing ? EXIT_CODES.findings : EXIT_CODES.ok;
+    complete = result.complete;
+    exitCode = exitCodeFor(result, inputs.cliFailOn);
 
     const report =
       inputs.format === 'sarif'
@@ -421,6 +435,13 @@ export async function runGitHubAction(env = process.env, io = {}) {
       if (inputs.format === 'json' && !inputs.extra.quiet) write(stderr, `${summarize(result)}\n`);
     }
 
+    if (!result.complete) write(stderr, incompleteNotice(result));
+    else if (inputs.format === 'sarif') {
+      for (const diagnostic of result.diagnostics.slice(0, 10)) {
+        write(stderr, `sentinel-lint: ${singleLine(diagnostic.code)}: ${singleLine(diagnostic.message)}\n`);
+      }
+    }
+
     if (env.GITHUB_STEP_SUMMARY !== undefined && env.GITHUB_STEP_SUMMARY !== '') {
       await fs.appendFile(env.GITHUB_STEP_SUMMARY, buildStepSummary(result, inputs, exitCode), 'utf8');
     }
@@ -429,7 +450,7 @@ export async function runGitHubAction(env = process.env, io = {}) {
       error instanceof ActionInputError || error instanceof ConfigError || error instanceof PluginError;
     exitCode = usage ? EXIT_CODES.usage : EXIT_CODES.internal;
     const message = error && error.message ? error.message : String(error);
-    write(stderr, `sentinel-lint: ${usage ? message : `internal error: ${error && error.stack ? error.stack : message}`}\n`);
+    write(stderr, `sentinel-lint: ${usage ? '' : 'internal error: '}${singleLine(usage ? message : (error && error.stack) || message)}\n`);
   }
 
   try {
@@ -437,9 +458,10 @@ export async function runGitHubAction(env = process.env, io = {}) {
       'sarif-file': sarifOutput,
       'findings-count': findingsCount,
       'exit-code': exitCode,
+      'scan-complete': complete,
     });
   } catch (error) {
-    write(stderr, `sentinel-lint: internal error: could not write GITHUB_OUTPUT: ${error.message}\n`);
+    write(stderr, `sentinel-lint: internal error: could not write GITHUB_OUTPUT: ${singleLine(error.message)}\n`);
     return EXIT_CODES.internal;
   }
 

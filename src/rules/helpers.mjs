@@ -249,13 +249,9 @@ const PLACEHOLDER_WINDOW = 120;
 
 /** The part of a line close enough to a match to say that it is a sample. */
 export function placeholderContext(text, index, length) {
-  let start = Math.max(0, index - PLACEHOLDER_WINDOW);
-  let end = Math.min(text.length, index + length + PLACEHOLDER_WINDOW);
-  const before = text.lastIndexOf('\n', index - 1);
-  if (index > 0 && before >= start) start = before + 1;
-  const after = text.slice(index, end).indexOf('\n');
-  if (after !== -1) end = index + after;
-  return text.slice(start, end);
+  const before = text.slice(Math.max(0, index - PLACEHOLDER_WINDOW), index);
+  const after = text.slice(index, index + length + PLACEHOLDER_WINDOW);
+  return before.slice(before.lastIndexOf('\n') + 1) + after.split('\n', 1)[0];
 }
 
 /**

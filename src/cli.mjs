@@ -6,6 +6,8 @@
  *   1  at least one finding reached the fail threshold
  *   2  usage error, missing path or invalid configuration
  *   3  unexpected internal error
+ *   4  no finding reached the threshold, but part of the repository could not
+ *      be checked, so the scan is not a pass
  */
 
 import { promises as fs } from 'node:fs';
@@ -18,9 +20,10 @@ import { formatReport, REPORTER_NAMES } from './reporters/index.mjs';
 import { PluginError, loadPluginRules } from './plugins.mjs';
 import { loadBuiltinRules, RULE_COUNT } from './rules/index.mjs';
 import { meetsThreshold, SEVERITIES } from './rule-api.mjs';
+import { singleLine } from './text.mjs';
 import { VERSION } from './version.mjs';
 
-export const EXIT_CODES = Object.freeze({ ok: 0, findings: 1, usage: 2, internal: 3 });
+export const EXIT_CODES = Object.freeze({ ok: 0, findings: 1, usage: 2, internal: 3, incomplete: 4 });
 
 const COMMANDS = new Set(['scan', 'rules', 'init', 'help', 'version']);
 
@@ -56,7 +59,9 @@ General:
   -h, --help             Show this text
   -v, --version          Print the version
 
-Exit codes: 0 clean, 1 findings at or above the threshold, 2 usage or config error, 3 internal error.
+Exit codes: 0 clean, 1 findings at or above the threshold, 2 usage or config error, 3 internal error,
+4 scan incomplete: a file or rule could not be checked, so the result is not a pass.
+--fail-on off always exits 0 after a scan.
 `;
 
 export class UsageError extends Error {
@@ -245,6 +250,26 @@ function summarize(result) {
   } ${summary.filesScanned === 1 ? 'file' : 'files'}`;
 }
 
+/**
+ * Findings come first. Without one, a scan that could not check everything is
+ * not a pass, unless the caller asked never to fail.
+ */
+export function exitCodeFor(result, threshold) {
+  if (result.findings.some((finding) => meetsThreshold(finding.severity, threshold))) return EXIT_CODES.findings;
+  if (result.complete === false && threshold !== 'off' && threshold !== 'none') return EXIT_CODES.incomplete;
+  return EXIT_CODES.ok;
+}
+
+/** Text for stderr that names what a scan could not check. */
+export function incompleteNotice(result, limit = 10) {
+  const lines = [`sentinel-lint: scan incomplete, ${result.incomplete.length} ${result.incomplete.length === 1 ? 'part' : 'parts'} could not be checked:`];
+  for (const reason of result.incomplete.slice(0, limit)) {
+    lines.push(`sentinel-lint:   ${singleLine(reason.code)}: ${singleLine(reason.message)}`);
+  }
+  if (result.incomplete.length > limit) lines.push(`sentinel-lint:   ... ${result.incomplete.length - limit} more`);
+  return `${lines.join('\n')}\n`;
+}
+
 export async function loadRulesForScan(configResult, cliPlugins) {
   const builtin = loadBuiltinRules();
   const configured = Array.isArray(configResult.config.plugins) ? configResult.config.plugins : [];
@@ -282,7 +307,7 @@ async function commandScan(options, io) {
     ...(options.config === null ? {} : { configPath: options.config }),
   });
   for (const warning of configResult.warnings) {
-    write(io.stderr, `sentinel-lint: warning: ${warning}\n`);
+    write(io.stderr, `sentinel-lint: warning: ${singleLine(warning)}\n`);
   }
 
   const config = {
@@ -320,9 +345,10 @@ async function commandScan(options, io) {
     }
   }
 
-  const threshold = config.failOn ?? DEFAULT_CONFIG.failOn;
-  const failing = result.findings.some((finding) => meetsThreshold(finding.severity, threshold));
-  return failing ? EXIT_CODES.findings : EXIT_CODES.ok;
+  if (!result.complete && (format !== 'terminal' || (options.output !== null && options.output !== '-'))) {
+    write(io.stderr, incompleteNotice(result));
+  }
+  return exitCodeFor(result, config.failOn ?? DEFAULT_CONFIG.failOn);
 }
 
 async function commandRules(options, io) {
@@ -455,7 +481,7 @@ export async function run(argv, io = {}) {
     throw new UsageError(`unknown command "${options.command}"`);
   } catch (error) {
     if (error instanceof UsageError || error instanceof ConfigError || error instanceof PluginError) {
-      write(streams.stderr, `sentinel-lint: ${error.message}\n`);
+      write(streams.stderr, `sentinel-lint: ${singleLine(error.message)}\n`);
       return EXIT_CODES.usage;
     }
     write(
