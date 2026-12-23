@@ -41,8 +41,12 @@ rest of it is still read.
 
 A YAML comment is not reported. A shell comment inside the script is, when the
 value can contain a line break, because the text after the break is a command.
+Workflow inputs count as one line there.
 
-Not covered: untrusted text that arrives through a step output or a matrix
+An env value that can only be fixed text, true or false, such as
+`${{ startsWith(github.event.issue.title, 'x') }}`, is not untrusted.
+
+Not covered: `defaults.run.shell`, and untrusted text that arrives through a step output or a matrix
 value. The `script:` input of `actions/github-script` has its own rule, below.
 
 ## actions/github-script-injection
@@ -380,6 +384,12 @@ Flags `RUN` instructions that pipe `curl` or `wget` output into `sh`, `bash` or
 another shell, including `sudo` and `env` wrappers, shells named by path, shell
 `-c` wrappers, exec form, here-documents, `ONBUILD`, `bash <(curl ...)`,
 `eval "$(curl ...)"` and backslash continuations. A quoted echo example that only prints text is not flagged.
+A script given to `-c` is flagged when that script runs the download, so
+`sh -c "curl ... | tar xz"` is not.
+
+A here-document is read when the `RUN` starts with it or with a shell, as in
+`RUN <<EOF` and `RUN bash <<EOF`. One that reaches a shell later in the line, as in
+`RUN cat <<EOF | sh`, is not.
 
 Use a pinned artifact and verify a checksum or signature before execution.
 
@@ -455,8 +465,8 @@ securityContext:
 ```
 
 Block, flow, JSON, quoted and escaped forms, aliases, `<<` merge keys and the
-YAML words `yes` and `on` mean the same. A quoted `"true"` is not reported,
-because Kubernetes rejects it. The rule does not render Helm templates, so
+YAML words `yes` and `on` mean the same. A quoted `"true"` without a `!!bool` tag
+is not reported, because Kubernetes rejects it. The rule does not render Helm templates, so
 `privileged: {{ .Values.privileged }}` is not reported. Text in block scalars outside `command` and `args`, such as ConfigMap data, is ignored.
 
 ## mcp/cross-server-toxic-flow
@@ -508,7 +518,8 @@ strings and credential-shaped text are not copied into evidence.
 
 Flags literal credentials in `env`, `headers`, URLs, `command` and `args`. In
 `args` that is a vendor token, a header, or the value of a flag such as
-`--api-key`. Both documented manifest shapes are understood: `mcpServers` and
+`--api-key`. A connection string with a password is found in `env` and `args`,
+unless the password equals the user name or the host is this machine. Both documented manifest shapes are understood: `mcpServers` and
 `servers`. Values that are environment references, template expressions,
 placeholder text, file paths or plain endpoints are ignored.
 
@@ -785,7 +796,7 @@ upstream branch or tarball changes cannot alter builds silently.
 - CWE: CWE-319
 - Files: `**/.npmrc`
 
-Reports `strict-ssl=false`, also written as `0`, and any `registry` or `@scope:registry` value that is
+Reports `strict-ssl=false`, also written as `0`, `null` or `undefined`, and any `registry` or `@scope:registry` value that is
 not an `https://` URL. Either one lets someone on the network path replace the
 packages npm installs.
 

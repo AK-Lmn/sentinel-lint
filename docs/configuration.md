@@ -66,12 +66,13 @@ and internal errors still do.
 
 A scan is incomplete when a finding could be missing:
 
-- more than `maxFiles` files, or folders deeper than 32 levels
+- more than `maxFiles` files, more than a million files and folders in total, or
+  folders deeper than 32 levels
 - a file or folder that cannot be read
 - a workflow, action, Dockerfile, Compose file, Kubernetes manifest, agent
   instruction file, MCP manifest, `package.json` or `.npmrc` that is larger than `maxFileSize`
 - one of those names as a symbolic link to a file that the scan did not read
-- a rule that failed, or a file that is too large or too deeply nested for a rule
+- a rule or plugin that failed, or a file that is too large or too deeply nested for a rule
 
 The reports name every reason, `summary.complete` is `false` in JSON and
 `executionSuccessful` is `false` in SARIF. To get a complete scan, raise the
@@ -85,7 +86,8 @@ them behind ordinary files. Folders such as `node_modules`, `dist`, `build` and
 
 A symbolic link is never followed. When `CLAUDE.md` or another file in the list
 above is a link to a file that the same scan already read, the rules see that
-text under both names.
+text under both names. A `.github` or `.github/workflows` that is itself a link to
+a folder is not followed and not reported, so scan the folder it points to.
 
 ## Inline suppression
 
