@@ -4,10 +4,22 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-24
+
 ### Added
 
 - Added `k8s/seccomp-profile-unconfined`, which reports a pod or container that turns seccomp filtering off. Contributed by [@AK-Lmn](https://github.com/AK-Lmn) in [#91](https://github.com/draarivpatel-ui/sentinel-lint/pull/91).
 - Added `gitlab/mutable-image-tag`, which reports a GitLab CI job image without a tag or on `latest`. Contributed by [@Valoux-sec](https://github.com/Valoux-sec) in [#57](https://github.com/draarivpatel-ui/sentinel-lint/pull/57).
+- Added `k8s/apparmor-profile-unconfined`, which reports a pod, container or annotation that turns AppArmor off. Contributed by [@techkayacodes](https://github.com/techkayacodes) in [#97](https://github.com/draarivpatel-ui/sentinel-lint/pull/97).
+- Added `repo/python-tempfile-mktemp`, which reports Python calls to `tempfile.mktemp`. Contributed by [@shreeyasriram10](https://github.com/shreeyasriram10) in [#98](https://github.com/draarivpatel-ui/sentinel-lint/pull/98).
+- Added `terraform/public-bucket-acl`, the first Terraform rule, which reports S3 buckets with a public ACL or without public ACL blocking. Contributed by [@dansowaaaa](https://github.com/dansowaaaa) in [#99](https://github.com/draarivpatel-ui/sentinel-lint/pull/99).
+- Added `k8s/writable-root-filesystem`, which reports Kubernetes containers with `readOnlyRootFilesystem: false`. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#101](https://github.com/draarivpatel-ui/sentinel-lint/pull/101).
+- Added `k8s/host-port-exposed`, which reports Kubernetes containers that bind a port of their node. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#102](https://github.com/draarivpatel-ui/sentinel-lint/pull/102).
+- `repo/hardcoded-token` and `mcp/plaintext-secret` now recognize Neon API keys (`napi_`) and the database passwords that Neon generates (`npg_`), also inside a connection string.
+
+### Fixed
+
+- `repo/python-subprocess-shell-true` also finds calls under an imported name, such as `from subprocess import run`. Contributed by [@Brilliancoder](https://github.com/Brilliancoder) in [#96](https://github.com/draarivpatel-ui/sentinel-lint/pull/96).
 
 ## [0.6.0] - 2026-12-24
 
@@ -163,7 +175,8 @@ A security release. Update if you use sentinel-lint to block pull requests.
 - Repositories using external fetch or browser MCP servers beside privileged filesystem, shell or git servers may see new findings. Prefer read-only or sandboxed server configuration.
 - Safer double-quoted env references remain accepted, but unsafe unquoted, command-position, eval, source and shell `-c` uses can now fail scans at error severity.
 
-[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.4.0...v0.5.0

@@ -23,6 +23,39 @@ test('repo/hardcoded-token ignores documentation placeholder lines', async (t) =
   assert.equal(byRule(result, 'repo/hardcoded-token').length, 0);
 });
 
+test('repo/hardcoded-token flags Neon keys and generated database passwords', async (t) => {
+  const key = `napi_${'a1b2c3d4'.repeat(8)}`;
+  const password = `npg_${'aB3dE6gH9kLm'}`;
+  const result = await scanTree(t, {
+    '.env': `NEON_API_KEY=${key}\nDATABASE_URL=postgresql://owner:${password}@ep-quiet-sun-a1b2c3d4.eu-central-1.aws.neon.tech/app?sslmode=require\nDATABASE_URL=postgresql://owner:npg_${'aBcDeFgHiJkL'}@ep-quiet-sun-a1b2c3d4.eu-central-1.aws.neon.tech/app\n`,
+  });
+  const findings = byRule(result, 'repo/hardcoded-token');
+  assert.deepEqual(
+    findings.map(({ line, column, message }) => [line, column, /Hardcoded (.*) detected/.exec(message)[1]]),
+    [
+      [1, 14, 'Neon API key'],
+      [2, 33, 'Neon database password'],
+      [3, 33, 'Neon database password'],
+    ],
+  );
+  assert.ok(!JSON.stringify(result.findings).includes(password));
+});
+
+test('repo/hardcoded-token leaves names that only start like a Neon key clean', async (t) => {
+  const result = await scanTree(t, {
+    'addon.c': [
+      'napi_create_function(env, name);',
+      `napi_${'a1b2c3d4'.repeat(7)}`,
+      'npg_connectionpool npg_CONNECTIONPOOL npg_12345678901234',
+      'npg_aB3dE6 my_npg_aB3dE6gH9kLm',
+      'const npg_createClient = npg_httpClient2(npg_connectionPool2);',
+      `npg_${'aB3dE6gH9kLm'}aB3dE6gH9kLm`,
+      'postgresql://owner:npg_your_password@ep-quiet-sun-a1b2c3d4.eu-central-1.aws.neon.tech/app',
+    ].join('\n'),
+  });
+  assert.deepEqual(byRule(result, 'repo/hardcoded-token'), []);
+});
+
 test('repo/hardcoded-token leaves MCP manifests to the mcp rules', async (t) => {
   const result = await scanTree(t, {
     'mcp.json': `{\n  "mcpServers": {\n    "one": {\n      "command": "node",\n      "env": { "SERVICE_TOKEN": "${TOKEN}" }\n    }\n  }\n}\n`,
@@ -712,5 +745,90 @@ test('repo/python-tempfile-mktemp stays fast on broken files', async (t) => {
     'imports.py': 'from tempfile import ('.repeat(20000),
   });
   assert.equal(byRule(result, 'repo/python-tempfile-mktemp').length, 0);
+  assert.ok(performance.now() - start < 5000);
+});
+
+const FLASK_RULE = 'repo/python-flask-debug-true';
+
+test('repo/python-flask-debug-true flags run on an app made with Flask', async (t) => {
+  const result = await scanTree(t, {
+    'alias.py': 'import os, flask as f\napp = f.Flask(__name__)\napp.run(debug=True)\n',
+    'annotated.py': 'from flask import Flask as F\napp: F = F(__name__)\napp . run(debug = True)\n',
+    'attribute.py': 'import flask\nclass Server:\n    def start(self):\n        self.app = flask.Flask("a")\n        self.app.run(debug=True)\n',
+    'chained.py': 'from flask import *\napplication = app = Flask(__name__)\napplication.run(debug=True); app.run(debug=True)\n',
+    'direct.py': 'from flask import Flask\nFlask(name("a")).run(debug=True)\n',
+    'late.py': 'def main():\n    app.run(debug=True)\nfrom flask import Flask\napp = Flask(__name__)\n',
+    'long.py': 'from flask import (\r\n    Flask,\r\n)\r\napp = Flask(\r\n    __name__,\r\n)\r\napp.run(\r\n    port=port(),\r\n    debug=True,\r\n)\r\n',
+    'main.py': 'from flask import Flask\napp = Flask(__name__)\nif __name__ == "__main__":\n    app.run(host="0.0.0.0", debug=True)\n',
+    'walrus.py': 'from flask import Flask\nif (app := Flask(__name__)):\n    app.run(debug=True)\n',
+  });
+  const findings = byRule(result, FLASK_RULE);
+  assert.deepEqual(findings.map((f) => [f.file, f.line, f.column]), [
+    ['alias.py', 3, 1],
+    ['annotated.py', 3, 1],
+    ['attribute.py', 5, 9],
+    ['chained.py', 3, 1],
+    ['chained.py', 3, 30],
+    ['direct.py', 2, 1],
+    ['late.py', 2, 5],
+    ['long.py', 7, 1],
+    ['main.py', 4, 5],
+    ['walrus.py', 3, 5],
+  ]);
+  assert.equal(findings[0].severity, 'warning');
+  assert.equal(findings[0].cwe, 'CWE-489');
+  assert.match(findings[0].message, /debug=True/);
+});
+
+test('repo/python-flask-debug-true leaves safe calls, other run functions and text clean', async (t) => {
+  const result = await scanTree(t, {
+    'safe.py': [
+      'import asyncio, os',
+      'from flask import Flask, jsonify',
+      'app = Flask(__name__)',
+      'app.run()',
+      'app.run(debug=False)',
+      "app.run(host='127.0.0.1', port=5000)",
+      "app.run(debug=os.environ.get('DEBUG') == '1')",
+      'app.run(debug=TrueValue, use_debug=True)',
+      'app.run(port=pick(debug=True))',
+      'app.runner(debug=True)',
+      'app.cli.run(debug=True)',
+      'asyncio.run(main(), debug=True)',
+      'tool.run(debug=True)',
+      'reply = jsonify(a)',
+      'reply.run(debug=True)',
+      'make(worker=Flask(__name__))',
+      'worker.run(debug=True)',
+      'same = other == Flask(__name__)',
+      'same.run(debug=True)',
+      'Flask(__name__).test_client().run(debug=True)',
+      'run(debug=True)',
+      '# app.run(debug=True)',
+      'DOC = """app.run(debug=True)"""',
+      "app.run(host='debug=True')",
+      'def run(self, debug=True):',
+      '    pass',
+    ].join('\n'),
+    'other.py': 'from tools import Flask\napp = Flask(__name__)\napp.run(debug=True)\n',
+    'similar.py': 'from flask_like import Flask\nimport flaskish\napp = Flask()\napp.run(debug=True)\n',
+    'text.py': '# from flask import Flask\nDOC = "import flask"\napp = Flask(__name__)\napp.run(debug=True)\n',
+  });
+  assert.deepEqual(byRule(result, FLASK_RULE), []);
+});
+
+test('repo/python-flask-debug-true caps findings and stays fast on broken files', async (t) => {
+  const start = performance.now();
+  const head = 'from flask import Flask\napp = Flask(__name__)\n';
+  const result = await scanTree(t, {
+    'many.py': `${head}${'app.run(debug=True)\n'.repeat(60)}`,
+    'open.py': `${head}${'app.run('.repeat(60000)}`,
+    'apps.py': `${head}${'a=Flask('.repeat(60000)}`,
+    'name.py': `${head}${'a'.repeat(400000)}`,
+    'spaces.py': `${head}${`a${' '.repeat(2000)}`.repeat(200)}`,
+    'dots.py': `${head}${'a. '.repeat(100000)}`,
+    'chain.py': `${head}Flask()${' '.repeat(200000)}${'.run('.repeat(40000)}`,
+  });
+  assert.equal(byRule(result, FLASK_RULE).length, 50);
   assert.ok(performance.now() - start < 5000);
 });
