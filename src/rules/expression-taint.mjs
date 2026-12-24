@@ -1223,9 +1223,9 @@ function collectWrites(commands) {
         const assignment = assignmentInfo(word);
         const text = staticWordText(word) ?? '';
         // A name that is put together when it runs, or a second name for another one.
-        if ((assignment === null && text === '' && word.parts.length > 0) || /^[-+][A-Za-z]*n/.test(text)) note(unknown, 1);
+        if ((assignment === null && text === '' && word.parts.length > 0) || (/^(?:declare|local|typeset)$/.test(commandName) && /^[-+][A-Za-z]*n/.test(text))) note(unknown, 1);
         if (assignment !== null) add(assignment.name);
-        else for (const [name] of text.replace(/^-v/, '').matchAll(/(?<![\w$]|\$\{)[A-Za-z_]\w*/g)) add(name);
+        if (assignment === null || commandName === 'trap') for (const [name] of text.replace(/^-v/, '').matchAll(/(?<![\w$]|\$\{)[A-Za-z_]\w*/g)) add(name);
       }
     }
   }
