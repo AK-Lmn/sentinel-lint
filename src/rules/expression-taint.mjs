@@ -1222,9 +1222,8 @@ function collectWrites(commands, depth = 0) {
       // "$DIR/tool" is a program of its own, and that changes no name here.
       if (commandName === null ? !renderedWord(words[effectiveIndex]).includes('/') : CODE_WRITERS.has(commandName)) {
         note(unknown, 1);
-        // Code that is put together here can set a trap or define a function as well. A file with a fixed name is not followed.
-        const file = commandName === '.' || commandName === 'source' ? staticWordText(operands[0]) : null;
-        if (file === null || /^\/(?:dev|proc)\//.test(file)) unknown.installs = true;
+        // That code can set a trap or define a function as well. A file can come from the script itself.
+        unknown.installs = true;
       }
       const element = /^([A-Za-z_]\w*)\[/.exec(renderedWord(words[effectiveIndex]));
       if (element !== null) add(element[1]);

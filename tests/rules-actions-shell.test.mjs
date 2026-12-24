@@ -605,13 +605,14 @@ test('actions/expression-dataflow does not trust a digit test when code for late
     `x="$T"\nc='x="$T"'\ntrap 'trap '\\''e\\val "$c"'\\'' DEBUG' USR1\nkill -USR1 $$\n${guard}\n${use}`,
     `x="$T"\nc='trap "x=\\$T" DEBUG'\neval "$c"\n${guard}\n${use}`,
     `x="$T"\nc='f() { x="$T"; }'\nsource /dev/stdin <<< "$c"\n${guard}\nf\n${use}`,
+    `cat > lib.sh <<'EOF'\ntrap 'x="$T"' USR1\nEOF\n. ./lib.sh\nx="$T"\n${guard}\nkill -USR1 $$\n${use}`,
+    `x="$T"\nsource ./lib.sh\n${guard}\nf\n${use}`,
     `x="$T"\nc='x="$T"'\n${guard}\nmapfile -t -c 1 -C 'eval "$c";:' lines < f\n${use}`,
   ]);
   await accepts(t, [
     `x="$T"\ntrap 'rm -rf "$dir"' EXIT\n${guard}\n${use}`,
     `x="$T"\ntrap 'code=$?; if [ "$code" -ne 0 ]; then echo "failed: $code" >&2; fi; exit "$code"' EXIT\n${guard}\n${use}`,
     `x="$T"\ncleanup() { rm -f out; }\ntrap cleanup EXIT INT\n${guard}\n${use}`,
-    `x="$T"\nsource ./lib.sh\n${guard}\n${use}`,
     `x="$T"\nmapfile -t lines < f\n${guard}\n${use}`,
   ]);
 });
