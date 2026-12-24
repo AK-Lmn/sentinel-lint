@@ -19,6 +19,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 - Added `k8s/share-process-namespace`, which reports Kubernetes pods whose containers share their process namespace. Contributed by [@AK-Lmn](https://github.com/AK-Lmn) in [#83](https://github.com/draarivpatel-ui/sentinel-lint/pull/83).
 - Added `supply-chain/pip-extra-index-url`, which reports a second package index in `requirements*.txt` and `pip.conf`. Contributed by [@s0um1kx](https://github.com/s0um1kx) in [#84](https://github.com/draarivpatel-ui/sentinel-lint/pull/84).
 - Added `repo/python-subprocess-shell-true`, which reports Python `subprocess` calls with `shell=True`. Contributed by [@anushkasingh-commits](https://github.com/anushkasingh-commits) in [#85](https://github.com/draarivpatel-ui/sentinel-lint/pull/85).
+- Added `k8s/automount-service-account-token`, which reports Kubernetes pods that ask for an API token with `automountServiceAccountToken: true`. Contributed by [@dfjskdfds](https://github.com/dfjskdfds) in [#87](https://github.com/draarivpatel-ui/sentinel-lint/pull/87).
 
 ### Fixed
 

@@ -636,8 +636,29 @@ export const procMountUnmaskedRule = defineRule({
   },
 });
 
+export const automountServiceAccountTokenRule = defineRule({
+  id: 'k8s/automount-service-account-token',
+  title: 'Kubernetes pod mounts a service account token',
+  category: 'k8s',
+  severity: 'warning',
+  cwe: 'CWE-250',
+  owasp: ['A05:2021-Security Misconfiguration'],
+  docsUrl: `${DOCS}k8sautomount-service-account-token`,
+  rationale:
+    'A mounted service account token lets every container of the pod call the Kubernetes API with the rights of that account. A compromised workload that never needed the API can read the token from disk and use it against the cluster.',
+  fix: 'Set automountServiceAccountToken: false in the pod spec. If the workload really calls the Kubernetes API, give it its own service account with narrow roles and ignore this finding with a reason.',
+  appliesTo: KUBERNETES_GLOBS,
+  check(ctx) {
+    return checkPodSpecs(ctx, ['automountServiceAccountToken'], (spec, settings, add) => {
+      for (const setting of settings.find(spec, 'automountServiceAccountToken')) {
+        if (isTrue(scalarNode(setting.value))) add(setting, 'This pod spec sets automountServiceAccountToken: true and mounts a Kubernetes API token into its containers. Set it to false unless the workload calls the API.');
+      }
+    });
+  },
+});
+
 export const kubernetesRules = Object.freeze([
   privilegedContainerRule, hostNetworkEnabledRule, allowPrivilegeEscalationRule, runAsRootUserRule,
   hostPathVolumeRule, dangerousLinuxCapabilitiesRule, procMountUnmaskedRule,
-  shareProcessNamespaceRule,
+  shareProcessNamespaceRule, automountServiceAccountTokenRule,
 ]);
