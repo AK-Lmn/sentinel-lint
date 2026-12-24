@@ -188,7 +188,7 @@ test('a place where a quoted variable is not safe or not the same is skipped wit
     [`echo "\\${ISSUE}"`, /right before/],
     [`PATH="${ISSUE}:$PATH"`, /how programs run/],
     [`export "${ISSUE}"`, /name of a shell variable/],
-    [`echo "\${{ github.event.issue.title && '$HOME' }}"`, /string literals/],
+    [`echo "\${{ github.event.issue.title || '$HOME' }}"`, /string literals/],
     [`echo "open ${ISSUE}`, /could not be read/],
     [`cat <<EOF\n${ISSUE}`, /could not be read/],
   ];
@@ -217,6 +217,15 @@ test('expressions that are not flagged stay in the script', async (t) => {
   assert.equal(result.run, script.replace(ISSUE, '$ISSUE_TITLE'));
   const odd = await fixScript(t, `echo '\${{ matrix.os && 'b"' }}' "${ISSUE}"`);
   assert.match(odd.reasons[0], /too unclear to check/);
+});
+
+test('an expression that can only be fixed text is not touched', async (t) => {
+  const quiet = "${{ inputs.beta && '--tag beta' || '' }}";
+  const alone = await fixScript(t, `npm publish ${quiet}`);
+  assert.deepEqual(alone, { run: `npm publish ${quiet}`, env: {}, reasons: [] });
+
+  const mixed = await fixScript(t, `npm publish ${quiet} "${ISSUE}"`);
+  assert.deepEqual(mixed, { run: `npm publish ${quiet} "$ISSUE_TITLE"`, env: { ISSUE_TITLE: ISSUE }, reasons: [] });
 });
 
 test('several expressions share variables, and names never collide', async (t) => {
