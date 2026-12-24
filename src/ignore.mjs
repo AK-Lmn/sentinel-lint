@@ -32,7 +32,7 @@ function addSuppression(store, ruleIds) {
 }
 
 // The end of the comment or string that the marker stands in.
-const MARKER_END = /--|\*\/|#\}|["'`]/;
+const MARKER_END = /--|\*\/|#\}|^["'`]/;
 
 /** The rule ids behind a marker, or null when the text there names none. */
 function ruleIdsFrom(rest) {

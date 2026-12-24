@@ -104,6 +104,14 @@ test('a marker ends with its comment or string', () => {
   }
 });
 
+test('rule ids in quotes are read', () => {
+  const map = buildIgnoreMap('a // sentinel-ignore-line "repo/dangerous-eval", "repo/dangerous-html-sink"\nb // sentinel-ignore-line "dangerous-eval"\n');
+  assert.equal(map.isSuppressed(1, 'repo/dangerous-eval'), true);
+  assert.equal(map.isSuppressed(1, 'repo/dangerous-html-sink'), true);
+  assert.equal(map.isSuppressed(1, 'repo/hardcoded-token'), false);
+  assert.equal(map.isSuppressed(2, 'repo/dangerous-eval'), false);
+});
+
 test('long non-rule text after a marker is scanned quickly', () => {
   const text = '// sentinel-ignore-next-line ' + 'a'.repeat(50000) + '\n';
   const started = performance.now();

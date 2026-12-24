@@ -2926,6 +2926,8 @@ function analyzeTokens(tokens, state, events, outerContext) {
       if (provenance !== undefined) {
         const weak = listed ? use.level === 'weak' : provenance.weak === true;
         addTaint(loopName, copyProvenance(loopName, words[classification.prefixEnd], { provenance, derived: use?.derived }, weak), false);
+      } else if (canClearTaint && words.length > classification.prefixEnd + 2 && words.slice(classification.prefixEnd + 2).every((word) => staticWordText(word) !== null)) {
+        clearName(loopName);
       }
     }
 
