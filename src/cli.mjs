@@ -267,6 +267,20 @@ function summarize(result) {
   })`;
 }
 
+/** Whether two paths name one file, also through a link. Either may not exist yet. */
+async function isSameFile(left, right) {
+  if (right === null) return false;
+  const real = async (file) => {
+    try {
+      return await fs.realpath(file);
+    } catch {
+      const parent = await fs.realpath(path.dirname(file)).catch(() => path.dirname(file));
+      return path.join(parent, path.basename(file));
+    }
+  };
+  return left === right || (await real(left)) === (await real(right));
+}
+
 export async function loadRulesForScan(configResult, cliPlugins) {
   const builtin = loadBuiltinRules();
   const configured = Array.isArray(configResult.config.plugins) ? configResult.config.plugins : [];
@@ -318,7 +332,7 @@ async function commandScan(options, io) {
   const baselinePath = resolvePath(options.baseline);
   const writeBaselinePath = resolvePath(options.writeBaseline);
   const reportPath = options.output === '-' ? null : resolvePath(options.output);
-  if (reportPath !== null && (reportPath === baselinePath || reportPath === writeBaselinePath)) {
+  if (reportPath !== null && (await isSameFile(reportPath, baselinePath ?? writeBaselinePath))) {
     throw new UsageError('--output and the baseline must be different files');
   }
   // Read the baseline before scanning so that a broken one fails fast.

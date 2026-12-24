@@ -12,6 +12,8 @@ import { promises as fs } from 'node:fs';
 import { fingerprintFor } from './reporters/sarif.mjs';
 
 export const BASELINE_VERSION = 1;
+// Far above any real baseline: 100,000 entries take about 20 MB.
+export const MAX_BASELINE_BYTES = 50 * 1024 * 1024;
 
 const FINGERPRINT_PATTERN = /^[0-9a-f]{32}$/;
 const ENTRY_KEYS = Object.freeze(['fingerprint', 'ruleId', 'file', 'count']);
@@ -123,6 +125,7 @@ export async function loadBaseline(filePath, name = filePath) {
   try {
     const stat = await fs.stat(filePath);
     if (!stat.isFile()) throw new BaselineError(`baseline is not a file: ${name}`);
+    if (stat.size > MAX_BASELINE_BYTES) throw new BaselineError(`baseline file is larger than 50 MB: ${name}`);
     text = await fs.readFile(filePath, 'utf8');
   } catch (error) {
     if (error instanceof BaselineError) throw error;

@@ -85,9 +85,11 @@ count toward `--fail-on`:
 | JSON | `baselineState` of `unchanged` or `new` on each finding | `baseline.stale` |
 | SARIF | `baselineState` of `unchanged` or `new` on each result | `runs[0].properties.baseline.stale` |
 
-A stale entry records more findings than the scan found. When `--max-findings`
-caps the terminal report, new findings take the places first. A missing or
-invalid baseline file stops the scan with exit code 2.
+A stale entry records more findings than the scan found. Write the baseline
+again after a cleanup: until then, a new finding that matches the entry counts
+as known, up to the recorded number. When `--max-findings` caps the terminal
+report, new findings take the places first. A baseline file that is missing,
+invalid or larger than 50 MB stops the scan with exit code 2.
 
 Known findings stay in the SARIF log, so they can still appear as code scanning
 alerts after an upload.
