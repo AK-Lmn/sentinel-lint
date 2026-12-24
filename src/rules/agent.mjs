@@ -8,7 +8,7 @@
  */
 
 import { defineRule } from '../rule-api.mjs';
-import { positionAt } from './helpers.mjs';
+import { positionAt, reportFindingLimit } from './helpers.mjs';
 import { maskProseQuotes, maskShellQuotes, remoteShellMatches } from './remote-shell.mjs';
 import { unclearRemoteShell } from './shell-safety.mjs';
 
@@ -154,9 +154,12 @@ export function hiddenUnicodeMatches(text) {
   return matches;
 }
 
-function findingsFor(matches, text, limit = 50) {
-  return matches.slice(0, limit).map((match) => {
-    const position = positionAt(text, match.index);
+const MAX_HIDDEN_PER_FILE = 50;
+
+function findingsFor(matches, ctx) {
+  if (matches.length > MAX_HIDDEN_PER_FILE) reportFindingLimit(ctx, MAX_HIDDEN_PER_FILE);
+  return matches.slice(0, MAX_HIDDEN_PER_FILE).map((match) => {
+    const position = positionAt(ctx.text, match.index);
     return {
       line: position.line,
       column: position.column,
@@ -180,7 +183,7 @@ const bidiUnicodeOverride = defineRule({
   match: isAgentInstructionFile,
   check(ctx) {
     const matches = hiddenUnicodeMatches(ctx.text).filter((match) => match.kind === 'bidi');
-    return findingsFor(matches, ctx.text).map((finding) => ({
+    return findingsFor(matches, ctx).map((finding) => ({
       line: finding.line,
       column: finding.column,
       endColumn: finding.endColumn,
@@ -203,7 +206,7 @@ const invisibleZeroWidthUnicode = defineRule({
   match: isAgentInstructionFile,
   check(ctx) {
     const matches = hiddenUnicodeMatches(ctx.text).filter((match) => match.kind !== 'bidi');
-    return findingsFor(matches, ctx.text).map((finding) => ({
+    return findingsFor(matches, ctx).map((finding) => ({
       line: finding.line,
       column: finding.column,
       endColumn: finding.endColumn,

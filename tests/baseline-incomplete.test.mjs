@@ -182,3 +182,26 @@ test('a finding in another file, of another rule or with another message is alwa
     assert.equal(applyBaseline({ findings: [{ ...finding, ...change }] }, entries).findings[0].baselineState, 'new');
   }
 });
+
+test('a file with more findings of a rule than are listed is an incomplete scan', async (t) => {
+  const token = (index) => `ghp_u8jzPde0IgxLd6GncfBAepfJBd0Kh8oO${String(index).padStart(4, '0')}`;
+  const hidden = (codePoint) => `text ${String.fromCodePoint(codePoint)} text\n`;
+  for (const [name, line] of [
+    ['tokens.js', (index) => `const t${index} = "${token(index)}";\n`],
+    ['CLAUDE.md', () => hidden(0x200b)],
+    ['AGENTS.md', () => hidden(0x202e)],
+  ]) {
+    const text = Array.from({ length: 50 }, (_, index) => line(index)).join('');
+    const root = await known(t, { 'SECURITY.md': '# Security\n', [name]: text });
+    await write(root, name, `${text}${line(50)}`);
+    const result = await cli(root, '--baseline', 'baseline.json');
+    assert.equal(result.code, EXIT_CODES.incomplete, name);
+    assert.match(result.stdout + result.stderr, /only the first 50 findings of a rule are listed/);
+    assert.equal((await cli(root, '--baseline', 'baseline.json', '--fail-on', 'off')).code, EXIT_CODES.ok, name);
+    // Samples after the limit are no findings, so nothing is missing.
+    if (name === 'tokens.js') {
+      await write(root, name, `${text}const sample = "${token(50)}"; // example\n`);
+      assert.equal((await cli(root, '--baseline', 'baseline.json')).code, EXIT_CODES.ok);
+    }
+  }
+});

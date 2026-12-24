@@ -14,6 +14,7 @@ import {
   looksLikePlaceholderLine,
   placeholderContext,
   positionAt,
+  reportFindingLimit,
   tryParseJson,
 } from './helpers.mjs';
 import { collectMcpCredentials } from './mcp-credentials.mjs';
@@ -209,6 +210,8 @@ function mcpCredentialValues(text) {
   return [...new Set(getMcpServers(parsed.root).flatMap((server) => collectMcpCredentials(server).map((entry) => entry.value)))];
 }
 
+const MAX_TOKENS_PER_FILE = 50;
+
 const hardcodedToken = defineRule({
   id: 'repo/hardcoded-token',
   title: 'Vendor credential pattern is committed to the repository',
@@ -227,9 +230,12 @@ const hardcodedToken = defineRule({
     const reported = matches.length > 0 && isMcpConfigFile(ctx.file) ? mcpCredentialValues(ctx.text) : [];
 
     for (const match of matches) {
-      if (findings.length >= 50) break;
       if (reported.some((value) => value.includes(match.value))) continue;
       if (looksLikePlaceholderLine(placeholderContext(ctx.text, match.index, match.value.length))) continue;
+      if (findings.length >= MAX_TOKENS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
+        break;
+      }
       const { line, column } = positionAt(ctx.text, match.index);
       findings.push({
         line,
