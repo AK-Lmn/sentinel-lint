@@ -1300,7 +1300,8 @@ function commandBlocks(commands) {
  * Where a digit test guards the commands behind it. Only forms count that let
  * nothing else through: the commands behind `test &&`, the branch of an `if`
  * that the test chooses, and what follows `test || exit` or an `if` whose other
- * branch ends in `exit`, up to the end of that block.
+ * branch ends in `exit`, up to the end of that block. `NAME=30` with a fixed
+ * number does as well as `exit`.
  * @returns {Map<number, object[]>} By command, the names to add or to take away.
  */
 function numberGuards(commands, writes) {
@@ -1355,9 +1356,19 @@ function numberGuards(commands, writes) {
     if (name !== 'exit' && (name !== 'return' || !commands[index].inFunctionBody)) return false;
     return words.length === 1 || (words.length === 2 && /^\d+$/.test(staticWordText(words[1]) ?? ''));
   };
-  const blockLeaves = (block) => {
+  // True when a command is the last of its block and always runs, unless one before it leaves.
+  const endsBlock = (block) => {
     const last = block.end - 1;
-    return last >= block.start && blocks[last] === block && startsList(last) && endOfList(last) === last && leaves(last);
+    return last >= block.start && blocks[last] === block && startsList(last) && endOfList(last) === last;
+  };
+  const blockLeaves = (block) => endsBlock(block) && leaves(block.end - 1);
+  // The names out of `names` that this command gives a fixed number, and nothing since the test gave them another value.
+  const reset = (names, since, index) => {
+    const { classification } = commands[index];
+    const word = wordsOf(commands[index])[classification.prefixEnd];
+    if (!isPlain(commands[index]) || !classification.assignmentOnly || commands[index].length !== classification.prefixEnd + 1) return [];
+    const [, name] = /^(\w+)=\d+$/.exec(staticWordText(word) ?? '') ?? [];
+    return names.includes(name) && !isWritten(writes.names.get(name), since, index) && !isWritten(writes.unknown, since, index) ? [name] : [];
   };
   // The place behind an `exit` or a group that ends in one, or -1.
   const behindExit = (index) => {
@@ -1392,6 +1403,7 @@ function numberGuards(commands, writes) {
       const after = names.length > 0 ? behindExit(last) : -1;
       // `exit` ends a block, so the first command says which one the list is in.
       if (after !== -1) guard(names, first, after, blocks[first].end);
+      else if (endOfList(last) === last) guard(reset(names, first, last), last + 1, last + 1, blocks[first].end);
     }
     const condition = blocks[first];
     const { statement } = condition;
@@ -1406,6 +1418,7 @@ function numberGuards(commands, writes) {
     if (condition.place !== 0 || !isPlain(commands[statement.closed]) || endOfList(statement.closed) === -1 || !startsList(statement.opened)) continue;
     const from = statement.closed + 1;
     if (whenFalse.length > 0 && blockLeaves(chosen)) guard(whenFalse, first, from, statement.outer.end);
+    else if (whenFalse.length > 0 && endsBlock(chosen)) guard(reset(whenFalse, first, chosen.end - 1), chosen.end, from, statement.outer.end);
     if (whenTrue.length > 0 && other?.word === 'else' && blockLeaves(other)) guard(whenTrue, first, from, statement.outer.end);
   }
   return steps;
