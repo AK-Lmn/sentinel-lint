@@ -1458,7 +1458,7 @@ function startsWithTaint(word, state) {
 /** What printf makes of its arguments, by the conversions in a fixed format. */
 function printfOutputKind([first, second]) {
   const format = first === '--' ? second : first;
-  if (typeof format !== 'string') return 'arguments';
+  if (typeof format !== 'string' || first.startsWith('-v')) return 'arguments';
   const conversions = format.replaceAll('%%', '').match(/%[-+ 0-9.#]*./gs) ?? [];
   if (conversions.every((text) => /[diouxX]$/.test(text))) return 'plain';
   // Quotes in the format would end the ones that %q writes.
@@ -1479,6 +1479,8 @@ function commandOutputKind(command, words, context, uses, state) {
   // GH_HOST="$NAME" gh ... changes who answers.
   if (words.slice(0, effectiveIndex).some((word) => uses.has(word))) return 'other';
   const args = words.slice(effectiveIndex + 1).map(staticWordText);
+  // ${NAME:=word} stores the text for a later command.
+  if (words.some((word) => word.parts.some((part) => part.assigns === true))) return 'other';
   if (QUIET_COMMANDS.has(baseName)) return 'plain';
   if (baseName === 'printf') return printfOutputKind(args);
   if (ARGUMENT_COPIES.has(baseName)) return 'arguments';
@@ -1512,8 +1514,11 @@ function strongestUse(parts, state, context, depth) {
     if (part.name !== undefined) {
       const provenance = state.get(part.name);
       if (provenance !== undefined) found = strongerUse(found, { part, provenance, level: provenance.weak === true ? 'weak' : 'full' });
-    } else if (part.kind === 'substitution' && part.arithmetic !== true && depth < 8) {
-      const nested = outputTaint(part, state, context, depth + 1);
+    } else if (part.kind === 'substitution' && depth < 8) {
+      // A name in arithmetic is reported there. What a command prints into it is not.
+      const nested = part.arithmetic === true
+        ? strongestUse(part.tokens.flatMap((token) => token.parts ?? []).filter((inner) => inner.kind === 'substitution'), state, context, depth + 1)
+        : outputTaint(part, state, context, depth + 1);
       found = strongerUse(found, nested.found);
       incomplete ||= nested.incomplete;
     }
@@ -1725,7 +1730,12 @@ function propagateAssignment(word, state, scanState, canClear, mustRun, context,
   // The attacker's text stays in the name when this assignment may not run or only adds to it.
   if (weak && (!mustRun || assignment.appends) && current !== undefined && current.weak !== true) return true;
   keep(assignment.name);
-  state.set(assignment.name, copyProvenance(assignment.name, word, scan.use, weak));
+  const copy = copyProvenance(assignment.name, word, scan.use, weak);
+  if ((!mustRun || assignment.appends) && current !== undefined) {
+    copy.derived &&= current.derived === true;
+    copy.number &&= current.number === true;
+  }
+  state.set(assignment.name, copy);
   if (noteTaintAddition !== null) noteTaintAddition(assignment.name);
   return true;
 }
