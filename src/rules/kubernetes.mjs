@@ -382,6 +382,19 @@ function checkPodSpecs(ctx, names, check) {
         }
       }
     };
+    // A List can hold typed lists, but those hold no lists.
+    const checkItems = (object, kinds, isOuter) => {
+      const listed = kinds.filter((kind) => kind?.endsWith('List')).map((kind) => kind.slice(0, -'List'.length));
+      if (listed.length === 0) return;
+      for (const list of follow(settings, object, ['items'])) {
+        if (list?.kind !== 'seq') continue;
+        for (const item of new Set(list.items.map(resolveNode))) {
+          const own = kindsOf(item);
+          checkObject(item, own.length > 0 ? own : listed);
+          if (isOuter && kinds.includes('List')) checkItems(item, own, false);
+        }
+      }
+    };
     // The rest of a document after a syntax error is still the same object.
     let parts = [];
     const endDocument = () => {
@@ -389,15 +402,7 @@ function checkPodSpecs(ctx, names, check) {
       const kinds = [...new Set(parts.flatMap(kindsOf))];
       for (const part of parts) {
         checkObject(part, kinds);
-        const listed = kinds.filter((kind) => kind?.endsWith('List')).map((kind) => kind.slice(0, -'List'.length));
-        if (listed.length === 0) continue;
-        for (const list of follow(settings, part, ['items'])) {
-          if (list?.kind !== 'seq') continue;
-          for (const item of new Set(list.items.map(resolveNode))) {
-            const own = kindsOf(item);
-            checkObject(item, own.length > 0 ? own : listed);
-          }
-        }
+        checkItems(part, kinds, true);
       }
       parts = [];
     };
