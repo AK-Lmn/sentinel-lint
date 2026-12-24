@@ -4,6 +4,24 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+### Added
+
+- Added `repo/python-flask-debug-true`, which reports Flask apps started with `debug=True`. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#105](https://github.com/draarivpatel-ui/sentinel-lint/pull/105).
+- Added `container/mutable-base-image`, which reports Dockerfile base images without a tag or on `latest`. Contributed by [@s0um1kx](https://github.com/s0um1kx) in [#108](https://github.com/draarivpatel-ui/sentinel-lint/pull/108).
+- Added `repo/python-hashlib-weak-hash`, which reports Python `hashlib` calls with MD5 or SHA-1. Contributed by [@sultanofficial717](https://github.com/sultanofficial717) in [#117](https://github.com/draarivpatel-ui/sentinel-lint/pull/117).
+
+### Changed
+
+- An ignore comment with text that holds no rule id, such as `sentinel-ignore-line dangerous-eval`, no longer suppresses every rule. It suppresses nothing, and the scan says where it is. Put a reason behind `--`.
+
+### Security
+
+These cases made a scan pass although a rule should have reported something. Found by [@thecodeworm](https://github.com/thecodeworm).
+
+- `actions/expression-dataflow` follows an untrusted value into the name of a `for` or `select` loop.
+- An exclude pattern such as `__*__` or `**/__*` no longer leaves out every folder.
+- `repo/dangerous-eval` reads on after an apostrophe in JSX text.
+
 ## [0.7.0] - 2026-12-24
 
 ### Added

@@ -82,6 +82,11 @@ test('repo/dangerous-eval ignores string contents', async (t) => {
   assert.equal(byRule(result, 'repo/dangerous-eval').length, 0);
 });
 
+test('repo/dangerous-eval reads on after an apostrophe in JSX text', async (t) => {
+  const result = await scanTree(t, { 'src/a.jsx': '<p>it\'s {eval(x)}</p>\n', 'src/b.js': "const a = 'eval(x)';\nconst b = 'a\\\neval(x)';\n", 'src/c.js': `${"\\'".repeat(200000)}\n` });
+  assert.deepEqual(byRule(result, 'repo/dangerous-eval').map(({ file, line }) => [file, line]), [['src/a.jsx', 1]]);
+});
+
 test('repo/dangerous-eval flags new Function', async (t) => {
   const result = await scanTree(t, { 'src/app.js': 'const fn = new Function("return 1");\n' });
   const findings = byRule(result, 'repo/dangerous-eval');

@@ -94,7 +94,7 @@ in a step `env:` mapping and then used in the same step's POSIX-like `run:`
 script. Safe double-quoted `"$NAME"` data uses are accepted. Unquoted expansion,
 command-position use, `eval`, `source`, `trap` and shell `-c` consumers are
 reported, including simple copies such as `COPY="$TAINTED"`, `COPY+=`,
-`printf -v`, `${COPY:=...}` and `set --`. The script in `trap '...'` is read
+`printf -v`, `${COPY:=...}`, `set --` and `for COPY in "$TAINTED"`. The script in `trap '...'` is read
 with the values that stand in front of it. So is a command that prints the text
 for a shell to run, as in `echo "$NAME" | bash`, `eval "$(echo "$NAME")"` and
 `bash <(echo "$NAME")`. Text quoted with `printf %q` or `@sh` of `jq` is

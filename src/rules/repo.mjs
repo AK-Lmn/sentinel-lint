@@ -90,6 +90,8 @@ export function maskJsSource(text, options = {}) {
   // One entry per open template placeholder: its unclosed "{" count.
   const placeholders = [];
   let index = 0;
+  // Where the last line that a quote does not close ends, per quote.
+  const openUntil = { '"': 0, "'": 0 };
 
   function blank(from, to) {
     if (to <= from) return;
@@ -145,13 +147,18 @@ export function maskJsSource(text, options = {}) {
         index = end;
         continue;
       }
-    } else if (char === '"' || char === "'") {
+    } else if ((char === '"' || char === "'") && index >= openUntil[char]) {
       const start = index + 1;
       index = start;
       while (index < text.length && text[index] !== char && text[index] !== '\n') index += text[index] === '\\' ? 2 : 1;
-      index = Math.min(index, text.length);
+      if (text[index] !== char) {
+        // No string stays open at the end of a line, so this is an apostrophe in JSX text.
+        openUntil[char] = index;
+        index = start;
+        continue;
+      }
       if (maskStrings) blank(start, index);
-      if (text[index] === char) index += 1;
+      index += 1;
       continue;
     } else if (char === '`') {
       index += 1;

@@ -80,6 +80,30 @@ test('unrelated comments do not suppress anything', () => {
   assert.equal(map.isFileIgnored(), false);
 });
 
+test('a marker with text that names no rule suppresses nothing', () => {
+  for (const text of ['dangerous-html-sink', 'because this is generated', 'Repo/Dangerous-Eval', '\u0433\u043e\u0442\u043e\u0432\u043e']) {
+    const map = buildIgnoreMap(`x\neval(a); // sentinel-ignore-line ${text}\n// sentinel-ignore-file ${text} -- reason\n`);
+    assert.equal(map.isSuppressed(2, 'repo/dangerous-eval'), false, text);
+    assert.deepEqual(map.unreadLines, [2, 3], text);
+  }
+});
+
+test('a marker ends with its comment or string', () => {
+  for (const line of [
+    '/* sentinel-ignore-line */ eval(a);',
+    '{/* sentinel-ignore-line */}',
+    '<!-- sentinel-ignore-line --> <p>text</p>',
+    '{# sentinel-ignore-line #} text',
+    '"//": "sentinel-ignore-line", "a": "text"',
+    '# sentinel-ignore-line:',
+    '# sentinel-ignore-line  \r',
+  ]) {
+    const map = buildIgnoreMap(`${line}\n`);
+    assert.equal(map.isSuppressed(1, 'repo/dangerous-eval'), true, line);
+    assert.deepEqual(map.unreadLines, [], line);
+  }
+});
+
 test('long non-rule text after a marker is scanned quickly', () => {
   const text = '// sentinel-ignore-next-line ' + 'a'.repeat(50000) + '\n';
   const started = performance.now();
