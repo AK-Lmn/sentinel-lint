@@ -61,6 +61,11 @@ function helmActionEnd(text, open) {
   return -1;
 }
 
+/** True when text before an action is a key whose value the action supplies. */
+function keyAwaitsValue(text) {
+  return /^[ \t]*\S[^:\n]*:[ \t]*$/.test(text);
+}
+
 /** True when only whitespace or a comment is left. */
 function blankHelmLine(text) {
   let hash = -1;
@@ -110,16 +115,19 @@ function maskHelmActions(text) {
     }
     if (overlaps.length > 0) {
       let residue = '';
+      const beforeAction = [];
       let copied = lineStart;
       for (const overlap of overlaps) {
         residue += text.slice(copied, overlap.start);
+        beforeAction.push(residue);
         copied = overlap.end;
       }
       residue += text.slice(copied, contentEnd);
-      const replacement = blankHelmLine(residue) ? ' ' : 'x';
-      for (const overlap of overlaps) {
-        for (let index = overlap.start; index < overlap.end; index += 1) {
-          if (chars[index] !== '\n' && chars[index] !== '\r') chars[index] = replacement;
+      const blankLine = blankHelmLine(residue);
+      for (const [index, overlap] of overlaps.entries()) {
+        const replacement = blankLine || keyAwaitsValue(beforeAction[index]) ? ' ' : 'x';
+        for (let at = overlap.start; at < overlap.end; at += 1) {
+          if (chars[at] !== '\n' && chars[at] !== '\r') chars[at] = replacement;
         }
       }
     }
