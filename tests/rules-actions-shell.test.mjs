@@ -592,6 +592,29 @@ test('actions/expression-dataflow does not trust a digit test when the name can 
   ]);
 });
 
+test('actions/expression-dataflow accepts a fixed number where a digit test fails', async (t) => {
+  const [number, use] = [NUMBER, USE].map((text) => text.replace('T', 'x'));
+  await accepts(t, [
+    `x="$T"\nif ! ${number}; then x=30; fi\n${use}\n(( x > 3 ))`,
+    `x="$T"\nif [[ -z $x || ! $x =~ ^[0-9]+$ ]]; then\n  echo no\n  x="30"\nfi\n${use}`,
+    `x="$T"\n${number} || x=30\n${use}`,
+  ]);
+  await reports(t, [
+    `x="$T"\nif ! ${number}; then y=30; fi\n${use}`,
+    `x="$T"\nif ! ${number}; then x=$x; fi\n${use}`,
+    `x="$T"\nif ! ${number}; then [ -z "$A" ] || x=30; fi\n${use}`,
+    `x="$T"\nif ${number}; then x=30; fi\n${use}`,
+    `x="$T"\nif ! ${number}; then x=30; else x="$T"; fi\n${use}`,
+    `x="$T"\nif ! ${number}; then x=30 true; fi\n${use}`,
+    `x="$T"\nif ! ${number}; then ( x=30 ); fi\n${use}`,
+    `x="$T"\nif ! ${number}; then x=30; fi | cat\n${use}`,
+    `x="$T"\n${number} || x=30 | cat\n${use}`,
+    `x="$T"\n${number} && x=30\n${use}`,
+    `x="$T"\n${number} || x=30\nread -r x < f\n${use}`,
+    `x="$T"\n${number} && read -r x < f || x=30\n${use}`,
+  ]);
+});
+
 test('actions/expression-dataflow does not lower a name that ${NAME:=word} leaves as it is', () => {
   const taint = ['T', 'U'].map((name) => ({ name, sourceEnv: name }));
   for (const script of [
