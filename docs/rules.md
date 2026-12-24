@@ -1406,6 +1406,43 @@ position, or taken from a variable or `**kwargs`. A name such as `app` in
 `app = create_app()` is followed only if the file also assigns it from
 `Flask(...)`.
 
+## repo/python-hashlib-weak-hash
+
+- Severity: warning
+- CWE: CWE-328
+- Files: `**/*.py`
+
+Flags Python calls to `hashlib.md5`, `hashlib.sha1` and
+`hashlib.new("md5", ...)` or `hashlib.new("sha1", ...)`, including under an
+imported name such as `from hashlib import md5` or `import hashlib as hl`. A
+`md5(...)` that was not imported from `hashlib` is not reported, and neither
+are comments and string literals. A call that passes
+`usedforsecurity=False` is not reported, because that argument states the
+hash has no security purpose.
+
+MD5 and SHA-1 are cryptographically broken. Practical collision attacks exist
+for both, so neither is safe for signatures, integrity checks or password
+hashing.
+
+```python
+# finding
+digest = hashlib.md5(data).hexdigest()
+digest = hashlib.new("sha1", data).hexdigest()
+
+# safe
+digest = hashlib.sha256(data).hexdigest()
+digest = hashlib.blake2b(data).hexdigest()
+checksum = hashlib.md5(data, usedforsecurity=False).hexdigest()
+```
+
+Use `hashlib.sha256` or a stronger algorithm, and a password hash such as
+`hashlib.scrypt` for passwords. If MD5 or SHA-1 is only a checksum with no
+security purpose, pass `usedforsecurity=False` to say so.
+
+Not covered: an algorithm name taken from a variable, as in
+`hashlib.new(algorithm, data)`, and `usedforsecurity` passed through
+`**kwargs`.
+
 ## supply-chain/lifecycle-script
 
 Severity: `error` | CWE: CWE-829 | OWASP: A08:2021-Software and Data Integrity Failures | Applies to: `**/package.json`

@@ -832,3 +832,110 @@ test('repo/python-flask-debug-true caps findings and stays fast on broken files'
   assert.equal(byRule(result, FLASK_RULE).length, 50);
   assert.ok(performance.now() - start < 5000);
 });
+
+const HASHLIB_RULE = 'repo/python-hashlib-weak-hash';
+
+test('repo/python-hashlib-weak-hash flags weak hashes through the module and imported names', async (t) => {
+  const result = await scanTree(t, {
+    'alias.py': 'import os, hashlib as hl\ndigest = hl.sha1(data)\n',
+    'direct.py': [
+      'from hashlib import md5, sha1 as weak, new as make_hash',
+      'a = md5(data)',
+      'b = weak(data)',
+      'c = make_hash("md5", data)',
+    ].join('\n') + '\n',
+    'module.py': [
+      'import hashlib',
+      'a = hashlib.md5(data)',
+      'b = hashlib.sha1(data)',
+      'c = hashlib.new("md5", data)',
+      "d = hashlib.new('sha1')",
+      'e = hashlib.md5(data, usedforsecurity=True)',
+      'f = hashlib . md5(data)',
+      'g = hashlib.md5(b"usedforsecurity=False")',
+      'h = hashlib.md5(build(usedforsecurity=False))',
+      'i = hashlib.new(name="sha1", data=data)',
+      'j = hashlib.new(data=data, name="MD5")',
+      'k = hashlib.new("SHA-1", data)',
+      'l = hashlib.new(  # legacy, "sha256"',
+      '    "md5",',
+      '    data)',
+    ].join('\n') + '\n',
+    'star.py': 'from hashlib import *\na = md5(data)\nb = new("sha1")\n',
+  });
+  const findings = byRule(result, HASHLIB_RULE);
+  assert.deepEqual(
+    findings.map((f) => [f.file, f.line, f.column]),
+    [
+      ['alias.py', 2, 10],
+      ['direct.py', 2, 5],
+      ['direct.py', 3, 5],
+      ['direct.py', 4, 5],
+      ['module.py', 2, 5],
+      ['module.py', 3, 5],
+      ['module.py', 4, 5],
+      ['module.py', 5, 5],
+      ['module.py', 6, 5],
+      ['module.py', 7, 5],
+      ['module.py', 8, 5],
+      ['module.py', 9, 5],
+      ['module.py', 10, 5],
+      ['module.py', 11, 5],
+      ['module.py', 12, 5],
+      ['module.py', 13, 5],
+      ['star.py', 2, 5],
+      ['star.py', 3, 5],
+    ]
+  );
+  assert.equal(findings[0].severity, 'warning');
+  assert.equal(findings[0].cwe, 'CWE-328');
+  assert.match(findings[0].message, /hashlib\.sha1/);
+  assert.match(findings[6].message, /hashlib\.new\("md5"\)/);
+});
+
+test('repo/python-hashlib-weak-hash ignores strong hashes, checksums, comments and strings', async (t) => {
+  const result = await scanTree(t, {
+    'safe.py': [
+      'import hashlib',
+      'from hashlib import sha256',
+      'a = hashlib.sha256(data)',
+      'b = hashlib.blake2b(data)',
+      'c = hashlib.md5(data, usedforsecurity=False)',
+      'd = hashlib.sha1(data, usedforsecurity = False)',
+      'e = hashlib.new("sha256", data)',
+      'f = hashlib.new("md5", data, usedforsecurity=False)',
+      'g = hashlib.new(algorithm, data)',
+      'h = sha256(data)',
+      'i = hashlib.new("sha512", b"md5")',
+      'j = hashlib.md5(',
+      '    data,',
+      '    usedforsecurity=False,',
+      ')',
+    ].join('\n') + '\n',
+    'text.py': [
+      '# hashlib.md5(data) is weak',
+      'DOC = """hashlib.sha1(data)"""',
+      "MSG = 'from hashlib import md5'",
+      'md5(data)',
+    ].join('\n') + '\n',
+    'other.py': 'from helpers import md5, new\nmd5(data)\nnew("md5")\n',
+    'method.py': 'import hashlib\nself.hashlib.md5(data)\ntool.md5(data)\nname = hashlib.md5\n',
+    'defined.py': 'from hashlib import md5\n\nclass Hashes:\n    def md5(self):\n        pass\n',
+  });
+  assert.equal(byRule(result, HASHLIB_RULE).length, 0);
+});
+
+test('repo/python-hashlib-weak-hash caps findings and stays fast on broken files', async (t) => {
+  const many = await scanTree(t, {
+    'many.py': `import hashlib\n${'hashlib.md5(data)\n'.repeat(60)}`,
+  });
+  assert.equal(byRule(many, HASHLIB_RULE).length, 50);
+
+  const start = performance.now();
+  const broken = await scanTree(t, {
+    'open.py': 'hashlib.md5('.repeat(60000),
+    'imports.py': 'from hashlib import ('.repeat(20000),
+  });
+  assert.ok(byRule(broken, HASHLIB_RULE).length <= 50);
+  assert.ok(performance.now() - start < 5000);
+});
