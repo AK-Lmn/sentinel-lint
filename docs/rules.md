@@ -94,14 +94,21 @@ in a step `env:` mapping and then used in the same step's POSIX-like `run:`
 script. Safe double-quoted `"$NAME"` data uses are accepted. Unquoted expansion,
 command-position use, `eval`, `source`, `trap` and shell `-c` consumers are
 reported, including simple copies such as `COPY="$TAINTED"`, `COPY+=`,
-`printf -v`, `${COPY:=...}` and `set --`. So is a command that prints the text
+`printf -v`, `${COPY:=...}` and `set --`. The script in `trap '...'` is read
+with the values that stand in front of it. So is a command that prints the text
 for a shell to run, as in `echo "$NAME" | bash`, `eval "$(echo "$NAME")"` and
 `bash <(echo "$NAME")`. Text quoted with `printf %q` or `@sh` of `jq` is
 accepted there.
 
 In `(( ))`, `$(( ))` and `let`, bash also reads a bare `NAME` and runs a command
-in a subscript of its value. That is reported, unless a program made the value
-or `[[ $NAME =~ ^[0-9]+$ ]]` or a similar test found it to be a number.
+in a subscript of its value. That is reported, unless a program made the value.
+
+A digit test such as `[[ $NAME =~ ^[0-9]+$ ]]` makes the value a number only
+where it guards the use: behind `test || exit 1`, `test || return` in a function
+or `test || { ...; exit 1; }` in the same block, behind `test &&`, in the branch
+of an `if` that the test chooses, and after an `if` whose other branch ends in
+`exit` or `return`. A test with any other form around it changes nothing, and
+neither does one whose name can be written again before the use.
 
 The rule is deliberately deterministic and intra-step. It does not model job or
 workflow env propagation, step or job outputs, matrix, artifact or cache
