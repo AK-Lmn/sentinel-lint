@@ -271,7 +271,8 @@ export const hostNetworkEnabledRule = defineRule({
       // The rest of a document after a syntax error is still the same object.
       let parts = [];
       const endDocument = () => {
-        const kinds = parts.flatMap(kindsOf);
+        // Each kind once: a broken file can have very many parts.
+        const kinds = [...new Set(parts.flatMap(kindsOf))];
         for (const part of parts) {
           checkObject(part, kinds);
           if (!kinds.includes('List')) continue;

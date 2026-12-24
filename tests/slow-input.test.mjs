@@ -23,6 +23,7 @@ const INPUTS = {
     `${HEAD}      - run: &x |\n          ${fill('${{ github.event.issue.title }} ')}\n${'      - run: *x\n'.repeat(SIZE / 20)}`,
   ],
   'aliases': ['.github/workflows/a.yml', `${HEAD}      - run: &x a\n${fill('      - run: *x\n')}`],
+  'one object in many broken parts': ['k8s/a.yaml', '{kind: Pod}\n'.repeat(55_000)],
   'template actions': ['k8s/a.yaml', `a: ${fill('{{ x }} ')}\n`],
   'nested aliases': ['k8s/a.yaml', `x0: &x0 [a]\n${Array.from({ length: 150 }, (_, i) => `x${i + 1}: &x${i + 1} [${`*x${i}, `.repeat(9)}]\n`).join('')}args: *x150\n`],
   'one context used many times': ['k8s/a.yaml', `x: &x {${fill('a: 1, ')}}\n${'---\nsecurityContext: {<<: *x}\n'.repeat(3000)}`],
