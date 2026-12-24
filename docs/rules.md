@@ -540,6 +540,33 @@ so write access is effectively host root. A target path that happens to be
 `/var/run/docker.sock` without the host socket as source is not enough for a
 finding.
 
+## container/compose-cap-add-dangerous
+
+- Severity: error
+- CWE: CWE-250
+- OWASP: A05:2021-Security Misconfiguration
+- Files: Compose YAML files (`compose.yml`, `docker-compose.yaml` and variants matched by `isComposeFile`)
+
+Flags each dangerous Linux capability in a service's `cap_add` list: `ALL`,
+`SYS_ADMIN`, `NET_ADMIN`, `SYS_PTRACE`, `SYS_MODULE` and `DAC_OVERRIDE`. Lower
+case names, a `CAP_` prefix, flow lists, Compose `${VAR:-default}` expressions
+and `<<: *anchor` merge keys from shared `x-` blocks are recognized.
+
+```yaml
+services:
+  app:
+    image: example/app:1.0.0
+    cap_drop: [ALL]       # clean
+    cap_add:
+      - SYS_ADMIN         # finding
+      - NET_BIND_SERVICE  # clean
+```
+
+Unused `x-` extension blocks, comments and keys named `cap_add` nested under
+`labels` or other service fields stay clean. A service's own `cap_add` overrides
+a merged `<<` key. Shared anchors are reported once, and findings are capped at
+100 per file.
+
 ## container/compose-pid-ipc-host
 
 - Severity: error
@@ -548,7 +575,9 @@ finding.
 - Files: Compose YAML files
 
 Flags `pid: host` and `ipc: host` in Compose services, including quoted values,
-YAML aliases and defaults such as `${IPC_MODE:-host}`. Sharing the host PID or
+YAML aliases, `<<` merge keys and defaults such as `${IPC_MODE:-host}`. A
+service's own `pid` or `ipc` replaces a merged one, and keys with these names
+under `environment` or other settings stay clean. Sharing the host PID or
 IPC namespace removes process or shared-memory isolation between the container
 and the host. Remove both settings or scope IPC to `ipc: shareable` or a named
 service instead.

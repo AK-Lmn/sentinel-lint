@@ -11,6 +11,8 @@ import {
   imageRepositoryMatchesPrefix,
   parseImageReference,
 } from '../image-ref.mjs';
+import { reportFindingLimit } from './helpers.mjs';
+import { DANGEROUS_CAPABILITIES } from './kubernetes.mjs';
 import { maskShellQuotes, remoteShellMatches } from './remote-shell.mjs';
 import { unclearRemoteShell } from './shell-safety.mjs';
 import { YAML_TRUE_WORDS, readYamlFile } from './yaml-file.mjs';
@@ -746,6 +748,149 @@ const dockerSocketMount = defineRule({
   },
 });
 
+const MAX_CAP_ADD_FINDINGS = 100;
+
+/**
+ * The mapping of every Compose service. Behind a YAML mistake, a loose mapping may be the rest of a service.
+ */
+function composeServices(yaml) {
+  const services = yaml.documents
+    .flatMap((root) => mapEntries(root, 'services'))
+    .flatMap((entry) => resolveNode(entry.value)?.entries ?? [])
+    .map((entry) => entry.value);
+  return [...services, ...yaml.strays];
+}
+
+/**
+ * Memoized resolver returning the entries that `name` really has in a mapping:
+ * its own, or else those of the first merged mapping that has one. Walks each
+ * mapping at most once per file.
+ */
+function createServiceKeyResolver(name) {
+  const cache = new Map();
+  const active = new Set();
+
+  function mergeTargets(map) {
+    const targets = [];
+    const seen = new Set();
+    const push = (node) => {
+      const target = resolveNode(node);
+      if (target === null || target.kind !== 'map' || seen.has(target)) return;
+      seen.add(target);
+      targets.push(target);
+    };
+    for (const merge of mapEntries(map, '<<')) {
+      const value = resolveNode(merge.value);
+      if (value === null) continue;
+      if (value.kind === 'map') push(value);
+      else if (value.kind === 'seq') {
+        for (const item of value.items) push(item);
+      }
+    }
+    return targets;
+  }
+
+  return function resolve(node) {
+    const root = resolveNode(node);
+    if (root === null || root.kind !== 'map') return [];
+    if (cache.has(root)) return cache.get(root);
+
+    const stack = [{ map: root, targets: null, next: 0 }];
+    active.add(root);
+    while (stack.length > 0) {
+      const frame = stack[stack.length - 1];
+      if (frame.targets === null) {
+        const own = mapEntries(frame.map, name);
+        if (own.length > 0) {
+          cache.set(frame.map, own);
+          active.delete(frame.map);
+          stack.pop();
+          continue;
+        }
+        frame.targets = mergeTargets(frame.map);
+      }
+      if (frame.next > 0 && (cache.get(frame.targets[frame.next - 1])?.length ?? 0) > 0) {
+        frame.next = frame.targets.length;
+      }
+      while (frame.next < frame.targets.length) {
+        const child = frame.targets[frame.next];
+        frame.next += 1;
+        if (cache.has(child) || active.has(child)) continue;
+        active.add(child);
+        stack.push({ map: child, targets: null, next: 0 });
+        break;
+      }
+      if (stack[stack.length - 1] !== frame) continue;
+
+      let resolved = [];
+      for (const child of frame.targets) {
+        const lists = cache.get(child);
+        if (lists !== undefined && lists.length > 0) {
+          resolved = lists;
+          break;
+        }
+      }
+      cache.set(frame.map, resolved);
+      active.delete(frame.map);
+      stack.pop();
+    }
+    return cache.get(root);
+  };
+}
+
+const composeCapAddDangerous = defineRule({
+  id: 'container/compose-cap-add-dangerous',
+  title: 'Compose service adds a dangerous Linux capability',
+  category: 'container',
+  severity: 'error',
+  cwe: 'CWE-250',
+  owasp: [OWASP_MISCONFIGURATION],
+  docsUrl: DOCS + 'containercompose-cap-add-dangerous',
+  rationale:
+    'Capabilities such as ALL, SYS_ADMIN or SYS_MODULE give a container much of the power of root on the host. A compromised service can use them to modify the kernel or host network, inspect other processes or escape the container.',
+  fix: 'Remove the dangerous capability from cap_add. Use cap_drop: [ALL] and add back only narrow capabilities the service requires, such as NET_BIND_SERVICE.',
+  match: isComposeFile,
+  check(ctx) {
+    const yaml = readYamlFile(ctx);
+    const resolveCapAdd = createServiceKeyResolver('cap_add');
+    const findings = [];
+    const seenLists = new Set();
+    const seenItems = new Set();
+
+    for (const service of composeServices(yaml)) {
+      for (const entry of resolveCapAdd(service)) {
+        const list = resolveNode(entry.value);
+        if (list === null || list.kind !== 'seq' || seenLists.has(list)) continue;
+        seenLists.add(list);
+        for (const item of list.items) {
+          const scalar = scalarNode(item);
+          if (scalar === null || seenItems.has(scalar)) continue;
+          const name = composeValue(scalar).toUpperCase().replace(/^CAP_/, '');
+          if (!DANGEROUS_CAPABILITIES.has(name)) continue;
+          seenItems.add(scalar);
+          if (findings.length >= MAX_CAP_ADD_FINDINGS) {
+            reportFindingLimit(ctx, MAX_CAP_ADD_FINDINGS);
+            return findings;
+          }
+          const offset = scalarOffset(scalar, Math.max(0, scalar.value.search(/\S/)));
+          findings.push({
+            ...yaml.position(offset),
+            message: `This Compose service adds the ${name} capability via cap_add. Remove it and grant only the narrow capabilities the workload needs.`,
+          });
+        }
+      }
+    }
+
+    return findings;
+  },
+});
+
+/** Compose settings that share a namespace of the host when their value is `host`. */
+const HOST_NAMESPACES = [
+  ['pid', 'This Compose service sets pid: host, sharing the host process namespace. Remove it to preserve container process isolation.'],
+  ['ipc', 'This Compose service sets ipc: host, sharing the host IPC namespace. Remove it or use ipc: shareable instead.'],
+];
+
 const composePidIpcHost = defineRule({
   id: 'container/compose-pid-ipc-host',
   title: 'Compose service shares the host PID or IPC namespace',
@@ -760,55 +905,20 @@ const composePidIpcHost = defineRule({
   match: isComposeFile,
   check(ctx) {
     const yaml = readYamlFile(ctx);
-    const findings = [];
-    const seenServicesMaps = new Set();
-    const visitedMaps = new Set();
-    const seenOffsets = new Set();
-    const queue = [];
-
-    for (const root of [...yaml.documents, ...yaml.strays]) {
-      for (const servicesEntry of mapEntries(root, 'services')) {
-        const servicesMap = resolveNode(servicesEntry.value);
-        if (servicesMap?.kind !== 'map' || seenServicesMaps.has(servicesMap)) continue;
-        seenServicesMaps.add(servicesMap);
-        for (const service of servicesMap.entries) {
-          queue.push(service.value);
+    const services = composeServices(yaml);
+    const found = new Map();
+    for (const [key, message] of HOST_NAMESPACES) {
+      const resolve = createServiceKeyResolver(key);
+      for (const service of services) {
+        for (const entry of resolve(service)) {
+          const value = composeValue(entry.value);
+          if (value.length < 10 && value.toLowerCase() === 'host') found.set(entry, message);
         }
       }
     }
-
-    for (let index = 0; index < queue.length; index += 1) {
-      const node = resolveNode(queue[index]);
-      if (node === null || visitedMaps.has(node)) continue;
-      visitedMaps.add(node);
-      if (node.kind === 'seq') {
-        for (const item of node.items) queue.push(item);
-        continue;
-      }
-      if (node.kind !== 'map') continue;
-      for (const entry of node.entries) {
-        const key = lowerText(scalarNode(entry.key));
-        if (key === '<<') {
-          queue.push(entry.value);
-          continue;
-        }
-        if (key !== 'pid' && key !== 'ipc') continue;
-        const value = composeValue(entry.value);
-        if (value.length >= 10 || value.toLowerCase() !== 'host') continue;
-        const offset = entry.key.start;
-        if (seenOffsets.has(offset)) continue;
-        seenOffsets.add(offset);
-        findings.push({
-          ...yaml.position(offset),
-          message:
-            key === 'pid'
-              ? 'This Compose service sets pid: host, sharing the host process namespace. Remove it to preserve container process isolation.'
-              : 'This Compose service sets ipc: host, sharing the host IPC namespace. Remove it or use ipc: shareable instead.',
-        });
-      }
-    }
-
-    return findings;
+    return [...found]
+      .sort(([a], [b]) => a.key.start - b.key.start)
+      .map(([entry, message]) => ({ ...yaml.position(entry.key.start), message }));
   },
 });
 
@@ -820,5 +930,6 @@ export const containerRules = Object.freeze([
   privilegedMode,
   hostNetwork,
   dockerSocketMount,
+  composeCapAddDangerous,
   composePidIpcHost,
 ]);
