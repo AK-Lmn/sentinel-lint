@@ -73,6 +73,48 @@ function isLikelyEmojiJoin(text, index) {
   return isEmojiish(before) && isEmojiish(after);
 }
 
+/**
+ * Scripts whose letters join and whose spelling needs U+200C or U+200D:
+ * the Arabic script family, the Indic blocks and Myanmar. Small explicit
+ * ranges, no dependency. Letters inside one block dominate these ranges, and
+ * the joining marks only ever sit between letters of the same script.
+ */
+function isJoiningScriptLetter(codePoint) {
+  return (
+    (codePoint >= 0x0600 && codePoint <= 0x06ff) ||
+    (codePoint >= 0x0750 && codePoint <= 0x077f) ||
+    (codePoint >= 0x08a0 && codePoint <= 0x08ff) ||
+    (codePoint >= 0x0700 && codePoint <= 0x074f) ||
+    (codePoint >= 0x0900 && codePoint <= 0x097f) ||
+    (codePoint >= 0x0980 && codePoint <= 0x09ff) ||
+    (codePoint >= 0x0a00 && codePoint <= 0x0a7f) ||
+    (codePoint >= 0x0a80 && codePoint <= 0x0aff) ||
+    (codePoint >= 0x0b00 && codePoint <= 0x0b7f) ||
+    (codePoint >= 0x0b80 && codePoint <= 0x0bff) ||
+    (codePoint >= 0x0c00 && codePoint <= 0x0c7f) ||
+    (codePoint >= 0x0c80 && codePoint <= 0x0cff) ||
+    (codePoint >= 0x0d00 && codePoint <= 0x0d7f) ||
+    (codePoint >= 0x0d80 && codePoint <= 0x0dff) ||
+    (codePoint >= 0x1000 && codePoint <= 0x109f) ||
+    (codePoint >= 0x1800 && codePoint <= 0x18af) ||
+    (codePoint >= 0xfb50 && codePoint <= 0xfdff) ||
+    (codePoint >= 0xfe70 && codePoint <= 0xfeff)
+  );
+}
+
+/**
+ * U+200C and U+200D between two letters of a joining script are orthography,
+ * not hidden text: Persian words keep their parts apart with a non-joiner and
+ * Indic consonant clusters are shaped with the joiner. At a word edge, or
+ * beside Latin letters, digits, punctuation or code, the same characters have
+ * no spelling job and stay reportable.
+ */
+function isJoiningScriptSpelling(text, index) {
+  const before = codePointBefore(text, index);
+  const after = text.codePointAt(index + 1) ?? -1;
+  return isJoiningScriptLetter(before) && isJoiningScriptLetter(after);
+}
+
 function unicodeName(codePoint) {
   return `U+${codePoint.toString(16).toUpperCase().padStart(4, '0')}`;
 }
@@ -94,7 +136,9 @@ export function hiddenUnicodeMatches(text) {
     } else if (codePoint === 0xfeff && index > 0) {
       matches.push({ index, codePoint, kind: 'bom' });
     } else if (isZeroWidthControl(codePoint)) {
-      if (!(codePoint === 0x200d && isLikelyEmojiJoin(text, index))) {
+      const joinerSpelling = (codePoint === 0x200c || codePoint === 0x200d) && isJoiningScriptSpelling(text, index);
+      const emojiJoin = codePoint === 0x200d && isLikelyEmojiJoin(text, index);
+      if (!joinerSpelling && !emojiJoin) {
         matches.push({ index, codePoint, kind: 'zero-width' });
       }
     }

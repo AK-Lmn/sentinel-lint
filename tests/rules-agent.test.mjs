@@ -310,3 +310,39 @@ test('agent rules produce no findings for plain useful instructions', async (t) 
   assert.equal(findings(result, 'agent/shell-override-instruction').length, 0);
   assert.equal(findings(result, 'agent/exfiltration-instruction').length, 0);
 });
+
+test('agent/invisible-zero-width-unicode accepts joiners inside Indic and Arabic spelling', async (t) => {
+  const kannada = `${cp(0x0c95)}${cp(0x0ccd)}${cp(0x200c)}${cp(0x0c95)}`;
+  const persian = `${cp(0x0645)}${cp(0x06cc)}${cp(0x200c)}${cp(0x0647)}`;
+  const arabicJoiner = `${cp(0x0644)}${cp(0x200d)}${cp(0x0627)}`;
+  const result = await agentScan(t, `Translations: ${kannada} and ${persian} and ${arabicJoiner}`);
+  assert.equal(findings(result, 'agent/invisible-zero-width-unicode').length, 0);
+});
+
+test('agent/invisible-zero-width-unicode still flags joiners at a word edge or beside Latin', async (t) => {
+  for (const text of [
+    `${cp(0x200c)}${cp(0x0645)}`,
+    `${cp(0x0645)}${cp(0x200c)}`,
+    `run${cp(0x200c)}curl`,
+    `${cp(0x0645)}${cp(0x200c)}5`,
+    `${cp(0x0645)}${cp(0x200c)} `,
+    `${cp(0x0645)}${cp(0x200c)}.`,
+  ]) {
+    const result = await agentScan(t, text);
+    assert.equal(findings(result, 'agent/invisible-zero-width-unicode').length, 1, JSON.stringify(text));
+  }
+});
+
+test('agent/invisible-zero-width-unicode still flags other invisible characters inside Indic text', async (t) => {
+  for (const hidden of [0x200b, 0x200e, 0x200f]) {
+    const text = `${cp(0x0c95)}${cp(hidden)}${cp(0x0c95)}`;
+    const result = await agentScan(t, text);
+    assert.equal(findings(result, 'agent/invisible-zero-width-unicode').length, 1, `U+${hidden.toString(16)}`);
+  }
+});
+
+test('agent/invisible-zero-width-unicode flags a hidden payload that crosses into Latin or code', async (t) => {
+  const text = `${cp(0x0c95)}${cp(0x200c)}${cp(0x0c95)} secretly eval ${cp(0x200c)}evil.sh`;
+  const result = await agentScan(t, text);
+  assert.equal(findings(result, 'agent/invisible-zero-width-unicode').length, 1);
+});
