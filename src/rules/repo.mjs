@@ -947,6 +947,7 @@ const pythonFlaskDebugTrue = defineRule({
 });
 
 const HASHLIB_FUNCTIONS = new Set(['md5', 'sha1', 'new']);
+const WEAK_HASH_NAME_RE = /^(md5|sha-?1)$/i;
 
 /** The text of a call argument list at its own level, nested brackets blanked. */
 function topLevelArguments(args) {
@@ -1046,7 +1047,8 @@ function weakHashCalls(masked, text, onLimit) {
       const string = MASKED_STRING_ARGUMENT_RE.exec(part);
       if (!string || (position > 0 && string.groups.keyword === undefined)) continue;
       const from = call.openParen + 1 + offset + string[1].length;
-      weak = /^(md5|sha-?1)$/i.exec(text.slice(from, from + string.groups.blank.length));
+      const algorithm = text.slice(from, from + string.groups.blank.length);
+      weak = WEAK_HASH_NAME_RE.exec(algorithm);
       break;
     }
     if (weak) findings.push({ index: call.index, algorithm: weak[1].toLowerCase(), viaNew: true });
