@@ -11,7 +11,7 @@ import { defineRule } from '../rule-api.mjs';
 import { analyzeShellTaint } from './expression-taint.mjs';
 import { describeExpression, findExpressions } from './expressions.mjs';
 import { collectShellUnits, scriptLines } from './run-script.mjs';
-import { scalarOffset } from './yaml-reader.mjs';
+import { mapEntries, resolveNode, scalarNode as yamlScalarNode, scalarOffset } from './yaml-reader.mjs';
 import { describeScript, posixShellScope, readWorkflow, reportWorkflowDiagnostics, sourcePositionAt } from './workflow-steps.mjs';
 
 const WORKFLOW_GLOBS = [
@@ -1119,7 +1119,72 @@ const envFileInjection = defineRule({
   },
 });
 
+const unpinnedDockerImage = defineRule({
+  id: 'gha/unpinned-docker-image',
+  title: 'Workflow container image is not pinned to a SHA-256 digest',
+  severity: 'warning',
+  cwe: 'CWE-829',
+  docsUrl: DOCS + 'ghaunpinned-docker-image',
+  rationale: 'Job and service image tags can move to different code without a workflow change. A SHA-256 digest freezes the reviewed image.',
+  fix: 'Pin the image to repository@sha256: followed by its full 64 hexadecimal character digest.',
+  appliesTo: REPOSITORY_WORKFLOW_GLOBS,
+  check(ctx) {
+    const model = readWorkflow(ctx.text);
+    reportWorkflowDiagnostics(ctx, model);
+    const findings = [];
+    const seenImages = new Set();
+    const seenJobs = new Set();
+    const seenJobMaps = new Set();
+    const seenServices = new Set();
+    const seenImageMaps = new Set();
+    function image(node) {
+      const scalar = yamlScalarNode(node);
+      if (scalar === null || scalar.value.trim() === '' || seenImages.has(scalar)) return;
+      seenImages.add(scalar);
+      // Require the entire suffix: partial, wrong-algorithm and malformed pins
+      // do not provide the immutable SHA-256 reference this rule promises.
+      if (/^[^@\s]+@sha256:[a-fA-F0-9]{64}$/.test(scalar.value.trim())) return;
+      findings.push({
+        ...model.yaml.position(node.kind === 'alias' ? node.start : scalarOffset(scalar, 0)),
+        message: 'Container image is not pinned to a full SHA-256 digest. Use image@sha256: followed by 64 hexadecimal characters.',
+      });
+    }
+    function imageMap(node) {
+      const map = resolveNode(node);
+      if (map?.kind !== 'map' || seenImageMaps.has(map)) return;
+      seenImageMaps.add(map);
+      for (const entry of mapEntries(map, 'image')) image(entry.value);
+    }
+    for (const root of model.yaml.documents) {
+      for (const jobs of mapEntries(root, 'jobs')) {
+        const map = resolveNode(jobs.value);
+        if (map?.kind !== 'map' || seenJobMaps.has(map)) continue;
+        seenJobMaps.add(map);
+        for (const job of map.entries) {
+          const body = resolveNode(job.value);
+          if (body?.kind !== 'map' || seenJobs.has(body)) continue;
+          seenJobs.add(body);
+          for (const container of mapEntries(body, 'container')) {
+            if (yamlScalarNode(container.value) !== null) image(container.value);
+            else imageMap(container.value);
+          }
+          for (const services of mapEntries(body, 'services')) {
+            const serviceMap = resolveNode(services.value);
+            if (serviceMap?.kind !== 'map' || seenServices.has(serviceMap)) continue;
+            seenServices.add(serviceMap);
+            for (const service of serviceMap.entries) {
+              imageMap(service.value);
+            }
+          }
+        }
+      }
+    }
+    return findings;
+  },
+});
+
 export const actionRules = Object.freeze([
+  unpinnedDockerImage,
   scriptInjection,
   githubScriptInjection,
   expressionDataflow,

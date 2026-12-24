@@ -1000,3 +1000,35 @@ credentials.
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for the contract and
 [GOOD_FIRST_ISSUES.md](../GOOD_FIRST_ISSUES.md) for ready to claim
 specifications.
+
+## gha/unpinned-docker-image
+
+**Severity:** warning. **CWE:** CWE-829.
+
+Job containers and service containers execute image code in GitHub Actions.
+Tags (including version tags and `latest`) can be replaced upstream. Pin each
+image to `repository@sha256:` followed by exactly 64 hexadecimal characters.
+A tag may precede the digest; registry ports and quoted references are supported.
+Malformed, partial and non-SHA-256 digests are reported too.
+
+The rule checks `.github/workflows/*.yml` and `.yaml`, at
+`jobs.<job>.container` (scalar or `image` mapping) and
+`jobs.<job>.services.<service>.image`. It uses the shared YAML reader, including
+flow mappings, escaped keys and aliases. Comments, scripts, arbitrary `image`
+keys and `uses: docker://...` are outside this rule. Expressions in image values
+are reported because a static scan cannot establish their resolved digest;
+empty values are ignored. This checks pin syntax, without contacting registries
+or verifying that a digest exists. Shared aliases produce one finding per image
+scalar.
+
+```yaml
+jobs:
+  build:
+    container: node:22 # reported: a version tag is mutable too
+    services:
+      database:
+        image: postgres:latest # reported
+```
+
+Use a trusted registry's full SHA-256 digest for both references and update pins
+through a reviewed dependency update.

@@ -26,7 +26,7 @@ sentinel-lint finds the security mistakes that hide in configuration: GitHub
 Actions workflows, MCP manifests, AI agent instruction files, Dockerfiles and
 Compose files. It tells you what is wrong, where it is and how to fix it.
 
-It ships **43 security rules**, runs offline and has no runtime dependencies.
+It ships **44 security rules**, runs offline and has no runtime dependencies.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/draarivpatel-ui/sentinel-lint/main/.github/assets/demo.png" width="820" alt="sentinel-lint scanning the bundled vulnerable example and reporting one critical, two error and one warning finding">
@@ -81,7 +81,7 @@ To see findings in the Security tab of your repository, follow the
 
 | Area | Rules | Examples |
 | ---- | ----- | -------- |
-| GitHub Actions | 8 | Script injection, unpinned actions, `write-all` tokens, fork code in `pull_request_target` |
+| GitHub Actions | 9 | Script injection, unpinned actions, `write-all` tokens, fork code in `pull_request_target` |
 | AI agent instructions | 4 | Hidden Unicode, remote shell installers, instructions that leak keys |
 | Containers | 8 | Root users, privileged mode, mounted Docker sockets, secrets in image layers, `curl` piped to a shell |
 | Kubernetes | 4 | Privileged containers, root users, privilege escalation and host namespaces in manifests and Helm charts |
@@ -92,10 +92,11 @@ To see findings in the Security tab of your repository, follow the
 | Attack chains | 1 | Weak CI combined with risky agent or MCP settings in one repository |
 
 <details>
-<summary><b>See all 43 rules</b></summary>
+<summary><b>See all 44 rules</b></summary>
 
 | Rule | Severity | Catches |
 | ---- | -------- | ------- |
+| [`gha/unpinned-docker-image`](docs/rules.md#ghaunpinned-docker-image) | warning | Job or service container image without a SHA-256 digest |
 | [`actions/script-injection`](docs/rules.md#actionsscript-injection) | critical | Untrusted context interpolated into a `run:` script |
 | [`actions/github-script-injection`](docs/rules.md#actionsgithub-script-injection) | critical | Untrusted context interpolated into an `actions/github-script` script |
 | [`actions/expression-dataflow`](docs/rules.md#actionsexpression-dataflow) | error | Step env derived from untrusted context expanded unsafely in shell |
