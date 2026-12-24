@@ -574,6 +574,37 @@ Like the existing Kubernetes adapter, this reads literal YAML without rendering
 Helm templates or resolving aliases, multiline flow collections or whole-document
 flow mappings.
 
+## k8s/dangerous-linux-capabilities
+
+- Severity: error
+- CWE: CWE-250
+- Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
+
+Reports each of these capabilities in `securityContext.capabilities.add` of a
+container: `ALL`, `SYS_ADMIN`, `NET_ADMIN`, `SYS_PTRACE`, `SYS_MODULE` and
+`DAC_OVERRIDE`. Lower case names and a `CAP_` prefix are recognized. Covers
+`containers`, `initContainers` and `ephemeralContainers` of `Pod`, `Deployment`,
+`DaemonSet`, `StatefulSet`, `Job` and `CronJob`, including items of a `List`.
+
+```yaml
+kind: Pod
+spec:
+  containers:
+  - name: app
+    securityContext:
+      capabilities:
+        drop: [ALL]
+        add:
+        - SYS_ADMIN # finding
+        - NET_BIND_SERVICE # clean
+```
+
+The same names under `drop` stay clean, and so do other capabilities, comments,
+block scalar text and lists outside a container `securityContext`. Literal block
+YAML and one line flow collections are supported; Helm expressions, aliases,
+multiline flow collections and whole-document flow mappings are not resolved. The
+rule reports at most 100 findings per file.
+
 ## circleci/mutable-orb
 
 - Severity: warning

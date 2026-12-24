@@ -139,16 +139,26 @@ function flowSequenceItems(value) {
   return items;
 }
 
-/** Keys and scalar values of a one line flow mapping, with their parent keys. */
+/** Keys and scalar values of a one line flow mapping, with their parent keys. Scalar list items have the key `[]`. */
 function flowEntries(value) {
   const entries = [];
   const open = [];
   let scalar = null;
   let key = null;
+  const endItem = () => {
+    if (scalar !== null && open.at(-1)?.endsWith('[]')) {
+      entries.push({
+        parents: open.slice(1).filter((parent) => parent !== null),
+        key: '[]', value: scalar[0].trim(), offset: scalar.index,
+      });
+    }
+    scalar = null;
+  };
   for (const match of value.matchAll(FLOW_TOKEN_RE)) {
     const token = match[0];
     if (token === ':') {
       key = scalar;
+      scalar = null;
     } else if (token === '{' || token === '[') {
       const name = key === null ? null : yamlScalar(key[0]);
       // Anonymous sequence items are transparent; an unnamed nested mapping is not.
@@ -156,9 +166,11 @@ function flowEntries(value) {
       open.push(token === '[' ? (name === null ? '[]' : `${name}.[]`) : (name ?? (sequenceItem ? null : '?')));
       key = null;
     } else if (token === '}' || token === ']') {
+      endItem();
       open.pop();
       key = null;
     } else if (token === ',') {
+      endItem();
       key = null;
     } else if (key !== null) {
       entries.push({
@@ -174,6 +186,8 @@ function flowEntries(value) {
 }
 
 const CONTAINER_KEYS = new Set(['containers', 'initContainers', 'ephemeralContainers']);
+// Keys whose list items get their own path segment.
+const SEQUENCE_KEYS = new Set([...CONTAINER_KEYS, 'add']);
 
 // Share document, workload and scalar handling across pod-spec boolean rules.
 function scanPodSpecBooleans(ctx, accepts, message) {
@@ -191,12 +205,12 @@ function scanPodSpecBooleans(ctx, accepts, message) {
     if (key === 'kind' && (path === '' || path === 'items')) {
       kinds.set(path === '' ? 0 : item, yamlScalar(value));
     } else if (accepts.value ? accepts.value(key, raw) : accepts.key(key) && /^true$/i.test(value)) {
-      enabled.push({ path, key, line, column, item });
+      enabled.push({ path, key, value, line, column, item });
     }
   };
   // The kind may follow the spec, so paths are judged when a document ends.
   const endDocument = () => {
-    for (const { path, key, line, column, item: owner } of enabled) {
+    for (const { path, key, value, line, column, item: owner } of enabled) {
       if (findings.length >= MAX_FINDINGS_PER_FILE) break;
       const inList = kinds.get(0) === 'List' && path.startsWith('items.');
       const spec = POD_SPEC_PATHS.get(kinds.get(inList ? owner : 0));
@@ -205,7 +219,7 @@ function scanPodSpecBooleans(ctx, accepts, message) {
       findings.push({
         line,
         column,
-        message: message(key),
+        message: message(key, value),
       });
     }
     stack = [];
@@ -230,7 +244,7 @@ function scanPodSpecBooleans(ctx, accepts, message) {
       closeTo(indent + 1);
       if (stack.length === 1 && stack[0].key === 'items') item += 1;
       const parent = stack[stack.length - 1];
-      if (parent && CONTAINER_KEYS.has(parent.key)) parent.sequence = true;
+      if (parent && SEQUENCE_KEYS.has(parent.key)) parent.sequence = true;
       if (node === null) continue;
     }
     closeTo(node === null ? indent : node.keyIndent);
@@ -245,6 +259,8 @@ function scanPodSpecBooleans(ctx, accepts, message) {
       record(parents, node.key, node.value.trim(), index + 1, node.keyIndent + 1);
       stack.push({ indent: node.keyIndent, key: node.key });
       parents.push(node.key);
+    } else {
+      record(parents, '[]', node.value.trim(), index + 1, node.keyIndent + 1);
     }
     if (/^[|>][-+0-9]*$/.test(node.value.trim())) {
       index = findYamlScalarBlockEnd(lines, index, node.scalarBaseIndent);
@@ -255,9 +271,9 @@ function scanPodSpecBooleans(ctx, accepts, message) {
     const parts = isItems ? flowSequenceItems(node.value) : [{ text: node.value, offset: 0 }];
     for (const part of parts) {
       if (isItems) item += 1;
-      const containerSequence = CONTAINER_KEYS.has(node.key) && part.text.trimStart().startsWith('[');
-      if (!containerSequence && !part.text.trimStart().startsWith('{')) continue;
-      const flowParents = containerSequence ? [...parents, '[]'] : parents;
+      const namedSequence = SEQUENCE_KEYS.has(node.key) && part.text.trimStart().startsWith('[');
+      if (!namedSequence && !part.text.trimStart().startsWith('{')) continue;
+      const flowParents = namedSequence ? [...parents, '[]'] : parents;
       for (const entry of flowEntries(part.text)) {
         const column = node.valueStart + part.offset + entry.offset + 1;
         record([...flowParents, ...entry.parents], entry.key, entry.value, index + 1, column);
@@ -338,6 +354,39 @@ export const runAsRootUserRule = defineRule({
   },
 });
 
+const DANGEROUS_CAPABILITIES = new Set([
+  'ALL', 'SYS_ADMIN', 'NET_ADMIN', 'SYS_PTRACE', 'SYS_MODULE', 'DAC_OVERRIDE',
+]);
+
+/** The capability a list item names, without the optional CAP_ prefix. */
+function capabilityName(raw) {
+  const value = yamlScalar(raw.replace(/^(?:(?:&\S+|!!str)\s+)+/, ''));
+  return value === null ? '' : value.toUpperCase().replace(/^CAP_/, '');
+}
+
+export const dangerousLinuxCapabilitiesRule = defineRule({
+  id: 'k8s/dangerous-linux-capabilities',
+  title: 'Kubernetes container adds a dangerous Linux capability',
+  category: 'k8s',
+  severity: 'error',
+  cwe: 'CWE-250',
+  owasp: ['A05:2021-Security Misconfiguration'],
+  docsUrl: `${DOCS}k8sdangerous-linux-capabilities`,
+  rationale:
+    'Capabilities such as SYS_ADMIN or SYS_MODULE give a container much of the power of root on its node. A compromised workload can use them to change the kernel or network of the node, read the memory of other processes or leave the container.',
+  fix: 'Remove the capability from capabilities.add. Set drop: [ALL] and add back only narrow capabilities the workload needs, such as NET_BIND_SERVICE.',
+  appliesTo: KUBERNETES_GLOBS,
+  check(ctx) {
+    return scanPodSpecBooleans(ctx, {
+      value: (key, raw) => key === '[]' && DANGEROUS_CAPABILITIES.has(capabilityName(raw)),
+      path: (spec, path, kind) => ESCALATION_KINDS.has(kind) && [...CONTAINER_KEYS].some(
+        (container) => path === `${spec}.${container}.[].securityContext.capabilities.add.[]`,
+      ),
+    }, (_key, value) => `This container adds the ${capabilityName(value)} capability. Remove it and add only the narrow capabilities the workload needs.`);
+  },
+});
+
 export const kubernetesRules = Object.freeze([
   privilegedContainerRule, hostNetworkEnabledRule, allowPrivilegeEscalationRule, runAsRootUserRule,
+  dangerousLinuxCapabilitiesRule,
 ]);

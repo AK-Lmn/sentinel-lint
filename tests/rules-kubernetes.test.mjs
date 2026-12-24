@@ -504,3 +504,100 @@ test('k8s/run-as-root-user requires container list items', async (t) => {
     assert.equal((await rootFindings(t, `kind: Pod\nspec:\n  ${name}:\n  - securityContext:\n      runAsUser: 0\n`)).length, 1);
   }
 });
+
+const CAPABILITIES_RULE = 'k8s/dangerous-linux-capabilities';
+
+async function capabilityFindings(t, text, file = 'k8s/workload.yaml') {
+  return byRule(await scanTree(t, { [file]: text }), CAPABILITIES_RULE);
+}
+
+test('k8s/dangerous-linux-capabilities flags added capabilities in every workload', async (t) => {
+  for (const kind of ['Pod', 'Deployment', 'DaemonSet', 'StatefulSet', 'Job', 'CronJob']) {
+    const keys = kind === 'Pod' ? ['spec'] : kind === 'CronJob'
+      ? ['spec', 'jobTemplate', 'spec', 'template', 'spec'] : ['spec', 'template', 'spec'];
+    const indent = '  '.repeat(keys.length);
+    for (const container of ['containers', 'initContainers', 'ephemeralContainers']) {
+      const lines = [
+        `kind: ${kind}`,
+        ...keys.map((key, depth) => `${'  '.repeat(depth)}${key}:`),
+        `${indent}${container}:`,
+        `${indent}- name: app`,
+        `${indent}  securityContext:`,
+        `${indent}    capabilities:`,
+        `${indent}      add:`,
+        `${indent}      - NET_BIND_SERVICE`,
+        `${indent}      - SYS_ADMIN`,
+      ];
+      const found = await capabilityFindings(t, `${lines.join('\n')}\n`);
+      assert.equal(found.length, 1, `${kind}/${container}`);
+      assert.equal(found[0].line, lines.length);
+      assert.equal(found[0].column, indent.length + 9);
+      assert.equal(found[0].severity, 'error');
+      assert.equal(found[0].cwe, 'CWE-250');
+      assert.match(found[0].message, /adds the SYS_ADMIN capability/);
+    }
+  }
+});
+
+test('k8s/dangerous-linux-capabilities reads each name and spelling', async (t) => {
+  for (const value of ['ALL', 'all', 'SYS_ADMIN', 'NET_ADMIN', 'SYS_PTRACE', 'SYS_MODULE', 'DAC_OVERRIDE', 'CAP_SYS_ADMIN', '"NET_ADMIN"', "'ALL'", '&cap SYS_ADMIN', '!!str ALL']) {
+    const head = 'kind: Pod\nspec:\n  containers:\n  - securityContext:\n      capabilities:\n        add:';
+    assert.equal((await capabilityFindings(t, `${head}\n          - ${value} # why\n`)).length, 1, value);
+    assert.equal((await capabilityFindings(t, `${head} [CHOWN, ${value}]\n`)).length, 1, value);
+  }
+});
+
+test('k8s/dangerous-linux-capabilities reads flow collections, Lists and late kinds', async (t) => {
+  const nested = 'spec: {containers: [{name: a, securityContext: {capabilities: {drop: [ALL], add: [SYS_PTRACE, CHOWN, NET_ADMIN]}}}]}';
+  assert.deepEqual((await capabilityFindings(t, `${nested}\nkind: Pod\n`)).map((f) => [f.line, f.column]),
+    [[1, nested.indexOf('SYS_PTRACE') + 1], [1, nested.indexOf('NET_ADMIN') + 1]]);
+  const text = `kind: List
+items:
+- kind: ConfigMap
+  spec: {containers: [{securityContext: {capabilities: {add: [ALL]}}}]}
+- kind: Pod
+  spec:
+    containers:
+    - securityContext:
+        capabilities:
+          add:
+{{- if .Values.debug }}
+          - SYS_PTRACE
+{{- end }}
+`;
+  assert.deepEqual((await capabilityFindings(t, text, 'charts/app/templates/pod.yaml')).map((f) => f.line), [12]);
+});
+
+test('k8s/dangerous-linux-capabilities leaves dropped, narrow and unrelated names clean', async (t) => {
+  const text = `kind: Pod
+spec:
+  add: [ALL]
+  securityContext: {capabilities: {add: [SYS_ADMIN]}}
+  containers:
+  - name: SYS_ADMIN
+    args: [--cap-add, SYS_ADMIN]
+    env: [{name: ALL, value: "add: [ALL]"}]
+    command:
+    - |
+      capabilities:
+        add:
+        - ALL
+    securityContext:
+      capabilities:
+        drop:
+        - ALL
+        add:
+        - NET_BIND_SERVICE
+        - SYS_ADMINISTRATOR
+        # - SYS_ADMIN
+  - securityContext: {capabilities: {drop: [ALL, SYS_ADMIN], add: [CHOWN]}}
+  - securityContext: {capabilities: {add: []}}
+---
+kind: ReplicaSet
+spec: {template: {spec: {containers: [{securityContext: {capabilities: {add: [ALL]}}}]}}}
+`;
+  assert.deepEqual(await capabilityFindings(t, text), []);
+  const unsafe = 'kind: Pod\nspec: {containers: [{securityContext: {capabilities: {add: [ALL]}}}]}\n';
+  assert.deepEqual(await capabilityFindings(t, unsafe, 'config/pod.yaml'), []);
+  assert.equal((await capabilityFindings(t, `${unsafe}---\n`.repeat(105))).length, 100);
+});
