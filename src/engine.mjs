@@ -26,6 +26,7 @@ const INCOMPLETE_CODES = new Set([
   'workflow-parser-work-limit',
   'shell-parser-work-limit',
   'shell-parser-depth-limit',
+  'shell-parser-unread',
   'mcp-server-analysis-error',
   'json-depth-limit',
   'yaml-work-limit',

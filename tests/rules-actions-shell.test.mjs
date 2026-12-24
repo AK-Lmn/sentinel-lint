@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { analyzeShellTaint } from '../src/rules/expression-taint.mjs';
 import { byRule, scanTree } from './helpers.mjs';
 
 const WORKFLOW = '.github/workflows/a.yml';
@@ -275,4 +276,72 @@ test('actions/expression-dataflow follows an assignment that appends', async (t)
     'x="$T"; x+=$(gh api "x/$T" --jq .id)\ntar $x',
   ]);
   await accepts(t, ['x=a; x+="$T"\necho "$x"', 'x=1; x+=$(gh api "x/$T" --jq .id)\ntar $x', 'x="$T"; x=a; x+=b\ntar $x']);
+});
+
+// A command with a here-document: its start, the end line and what closes it.
+const HERE_DOCUMENTS = [
+  ['cat <<EOF', 'EOF', ':'],
+  ['body="$(cat <<\'EOF\'', 'EOF', ')"'],
+  ['gh pr create --body "$(cat <<\'EOF\'', 'EOF', ')"'],
+  ['git commit -m "$(cat <<EOF', 'EOF', ')"'],
+  ['b="Title: $(cat <<EOF', 'EOF', ')"'],
+  ['b="$(cat <<EOF | sed s/a/b/', 'EOF', ')"'],
+  ['echo "v=$(cat <<EOF', 'EOF', ')"'],
+  ['b=$(cat <<EOF', 'EOF', ')'],
+  ['b="$(cat <<-EOF', '\tEOF', ')"'],
+  ['b="$(echo "$(cat <<EOF', 'EOF', ')")"'],
+  ['b="${NONE:-$(cat <<\'EOF\'', 'EOF', ')}"'],
+  ['b="`cat <<\\EOF', 'EOF', '`"'],
+  ['b=`cat <<\\EOF', 'EOF', '`'],
+  ['b="$(cat <<A - <<\'EOF\'\nIt\'s\nA', 'EOF', ')"'],
+  ['b="$(cat <<\'EOF\'', 'EOF)"', ':'],
+];
+
+test('actions/expression-dataflow reads the script behind a here-document in a substitution', () => {
+  for (const [start, end, close] of HERE_DOCUMENTS) {
+    for (const body of ["It's done", "$' a", 'see $( x', 'a ) b', 'a "b', '${a', "# it's"]) {
+      for (const use of ['eval "$T"', 'tar $T', 'x="$T"; tar $x']) {
+        const copy = `${start}\n${body}\n${end}\n${close}\n`;
+        const { events, diagnostics } = analyzeShellTaint(copy + use, [{ name: 'T', sourceEnv: 'T' }]);
+        assert.deepEqual([events.length, events[0]?.start >= copy.length, diagnostics.length], [1, true, 0], copy + use);
+      }
+    }
+  }
+});
+
+test('actions/expression-dataflow reads the script behind the pull request of a real workflow', async (t) => {
+  const pull = 'gh pr create --title "Sync" --body "$(cat <<\'EOF\'\n## Summary\n\nThis PR updates the model\'s list (see `models.yml`).\n\n- [ ] Reviewed\nEOF\n)"\n';
+  await reports(t, [`${pull}tar $T`, `if ! git diff --quiet; then\n${pull}fi\neval "$T"`]);
+  await accepts(t, [`${pull}echo "$T"`]);
+});
+
+test('actions/expression-dataflow follows a here-document out of a substitution', async (t) => {
+  const print = (start, close, body = '$T') => `${start}\n${body}\nEOF\n${close}`;
+  await reports(t, [
+    print('x=$(cat <<EOF', ')\ntar $x'),
+    print('x="`cat <<EOF', '`"\ntar $x'),
+    print('tar $(cat <<EOF', ')'),
+    print('eval "$(cat <<EOF', ')"', 'echo $T'),
+    print('bash -c "$(cat <<EOF', ')"', 'echo $T'),
+    print('[[ "$(cat <<EOF', ')" -eq 1 ]]'),
+    print('echo > "$(cat <<EOF', ')"'),
+    print('cat <<EOF', '', '$(eval "$T")'),
+  ]);
+  await accepts(t, [
+    print('x="$(cat <<\'EOF\'', ')"\ntar $x'),
+    print('x="$(cat <<EOF', ')"\necho "$x"', "It's $T :)"),
+    print('gh pr create --body "$(cat <<EOF', ')"', "It's $T :)"),
+  ]);
+});
+
+test('actions/expression-dataflow reads on and is incomplete when something never closes', async (t) => {
+  for (const script of ['x="$(echo a\ntar $T', 'x=$(echo a\ntar $T', 'x=`echo a\ntar $T', 'echo "a\ntar $T', "echo 'a\ntar $T", 'x=$(cat <<EOF)\nit\'s\nEOF\ntar $T']) {
+    const result = await scanTree(t, { [WORKFLOW]: workflow(script) });
+    assert.equal(byRule(result, 'actions/expression-dataflow').length, 1, script);
+    assert.deepEqual(result.incomplete.map((entry) => entry.code), ['shell-parser-unread'], script);
+  }
+});
+
+test('actions/expression-dataflow follows text that a command gets by name', async (t) => {
+  await reports(t, ['x=$([[ "$T" =~ (.*) ]]; echo "${BASH_REMATCH[1]}")\ntar $x', 'x=$([ -n "$T" ] && printenv T)\ntar $x']);
 });

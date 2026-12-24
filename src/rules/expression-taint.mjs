@@ -79,43 +79,49 @@ const RESERVED_WORD_RE = /(?:case|esac|then|do|else|elif|if|while|until|time)(?=
 /**
  * The functions below find the end of one quoted or nested piece of shell
  * text. They follow the quotes, the nesting, the comments and the case patterns
- * that the shell itself follows, and return -1 when the piece never closes.
+ * that the shell itself follows, and return -1 when the piece never closes. The
+ * reader holds the budget and, while here-documents are looked for, where to
+ * put them.
  */
-function endOfEscaped(text, index, close, budget) {
+function endOfEscaped(text, index, close, reader) {
   let cursor = index;
   while (cursor < text.length) {
-    if (!spendBudget(budget)) return -1;
+    if (!spendBudget(reader.budget)) return -1;
     if (text[cursor] === close) return cursor + 1;
     cursor += text[cursor] === '\\' ? 2 : 1;
   }
   return -1;
 }
 
-function endOfSingleQuotes(text, index, budget) {
+function endOfSingleQuotes(text, index, reader) {
   const end = text.indexOf("'", index);
-  return end === -1 || !spendBudget(budget, end - index + 1) ? -1 : end + 1;
+  return end === -1 || !spendBudget(reader.budget, end - index + 1) ? -1 : end + 1;
 }
 
 /** The end of the expansion that starts here, or 0 when none does. */
-function endOfExpansion(text, index, budget, depth, inDouble) {
-  if (text[index] === '`') return endOfEscaped(text, index + 1, '`', budget);
+function endOfExpansion(text, index, reader, depth, inDouble) {
+  if (text[index] === '`') {
+    const end = endOfEscaped(text, index + 1, '`', reader);
+    if (end !== -1) reader.documents?.readInside(index + 1, end - 1);
+    return end;
+  }
   if (text[index] !== '$') return 0;
-  if (text[index + 1] === '(') return endOfSubstitution(text, index + 2, budget, depth + 1);
-  if (text[index + 1] === '{') return endOfBraces(text, index + 2, budget, depth + 1, inDouble);
-  if (text[index + 1] === "'" && !inDouble) return endOfEscaped(text, index + 2, "'", budget);
+  if (text[index + 1] === '(') return endOfSubstitution(text, index + 2, reader, depth + 1);
+  if (text[index + 1] === '{') return endOfBraces(text, index + 2, reader, depth + 1, inDouble);
+  if (text[index + 1] === "'" && !inDouble) return endOfEscaped(text, index + 2, "'", reader);
   return 0;
 }
 
-function endOfDoubleQuotes(text, index, budget, depth) {
+function endOfDoubleQuotes(text, index, reader, depth) {
   let cursor = index;
   while (cursor < text.length) {
-    if (!spendBudget(budget)) return -1;
+    if (!spendBudget(reader.budget)) return -1;
     if (text[cursor] === '"') return cursor + 1;
     if (text[cursor] === '\\') {
       cursor += 2;
       continue;
     }
-    const end = endOfExpansion(text, cursor, budget, depth, true);
+    const end = endOfExpansion(text, cursor, reader, depth, true);
     if (end === -1) return -1;
     cursor = end === 0 ? cursor + 1 : end;
   }
@@ -123,29 +129,29 @@ function endOfDoubleQuotes(text, index, budget, depth) {
 }
 
 /** The end of a quoted piece or an expansion that starts here, or 0. */
-function endOfPiece(text, index, budget, depth) {
-  if (text[index] === "'") return endOfSingleQuotes(text, index + 1, budget);
-  if (text[index] === '"') return endOfDoubleQuotes(text, index + 1, budget, depth);
-  return endOfExpansion(text, index, budget, depth, false);
+function endOfPiece(text, index, reader, depth) {
+  if (text[index] === "'") return endOfSingleQuotes(text, index + 1, reader);
+  if (text[index] === '"') return endOfDoubleQuotes(text, index + 1, reader, depth);
+  return endOfExpansion(text, index, reader, depth, false);
 }
 
 const WORD_OPERATOR_RE = /[!#]?(?:\w+|[@*])(?:\[[@*\w]*\])?:?[-+=?]/y;
 
 /** From behind `${`. In double quotes, a single quote is an ordinary character unless a pattern follows. */
-function endOfBraces(text, index, budget, depth, inDouble) {
+function endOfBraces(text, index, reader, depth, inDouble) {
   if (depth > MAX_NESTING) return -1;
   WORD_OPERATOR_RE.lastIndex = index;
   const literalQuotes = inDouble && WORD_OPERATOR_RE.test(text);
   let cursor = index;
   while (cursor < text.length) {
-    if (!spendBudget(budget)) return -1;
+    if (!spendBudget(reader.budget)) return -1;
     const char = text[cursor];
     if (char === '}') return cursor + 1;
     if (char === '\\') {
       cursor += 2;
       continue;
     }
-    const end = char === "'" && literalQuotes ? 0 : endOfPiece(text, cursor, budget, depth);
+    const end = char === "'" && literalQuotes ? 0 : endOfPiece(text, cursor, reader, depth);
     if (end === -1) return -1;
     cursor = end === 0 ? cursor + 1 : end;
   }
@@ -153,20 +159,29 @@ function endOfBraces(text, index, budget, depth, inDouble) {
 }
 
 /** From behind `$(`. As in the shell, `$((` without a matching `))` starts a command in parentheses. */
-function endOfSubstitution(text, index, budget, depth) {
+function endOfSubstitution(text, index, reader, depth) {
   if (depth > MAX_NESTING) return -1;
-  const arithmeticEnd = text[index] === '(' ? endOfCommands(text, index, budget, depth, true) : -1;
-  return arithmeticEnd === -1 ? endOfCommands(text, index, budget, depth, false) : arithmeticEnd;
+  const known = reader.documents?.found.length;
+  const arithmeticEnd = text[index] === '(' ? endOfCommands(text, index, reader, depth, 'arithmetic') : -1;
+  if (arithmeticEnd !== -1) return arithmeticEnd;
+  if (reader.documents !== null) reader.documents.found.length = known;
+  return endOfCommands(text, index, reader, depth, 'substitution');
 }
 
-function endOfCommands(text, index, budget, depth, arithmetic) {
+/** `place` is `script` for a whole script, which ends with its text, `substitution` or `arithmetic`. */
+function endOfCommands(text, index, reader, depth, place) {
+  const arithmetic = place === 'arithmetic';
+  const documents = arithmetic ? null : reader.documents;
+  // Where the commands of this line start, and the << in them.
+  let lineStart = index;
+  let operators = [];
   const cases = [];
   let parentheses = 1;
   let cursor = index;
   let wordStart = true;
   let commandStart = true;
   while (cursor < text.length) {
-    if (!spendBudget(budget)) return -1;
+    if (!spendBudget(reader.budget)) return -1;
     const char = text[cursor];
     if (char === '\\') {
       if (text[cursor + 1] !== '\n') wordStart = commandStart = false;
@@ -174,10 +189,38 @@ function endOfCommands(text, index, budget, depth, arithmetic) {
       continue;
     }
     if (char === '#' && wordStart && !arithmetic) {
-      const end = text.indexOf('\n', cursor);
-      if (end === -1 || !spendBudget(budget, end - cursor)) return -1;
+      const newline = text.indexOf('\n', cursor);
+      if (newline === -1 && place !== 'script') return -1;
+      const end = newline === -1 ? text.length : newline;
+      if (!spendBudget(reader.budget, end - cursor)) return -1;
       cursor = end;
       continue;
+    }
+    if (documents !== null && char === '<' && text[cursor + 1] === '<') {
+      if (text[cursor + 2] !== '<') operators.push(cursor);
+      cursor += text[cursor + 2] === '<' ? 3 : 2;
+      wordStart = true;
+      continue;
+    }
+    if (documents !== null && char === '\n') {
+      if (operators.length > 0) cursor = documents.read(lineStart, cursor, operators, true, place);
+      if (text[cursor] === '\n') lineStart = cursor + 1;
+      else lineStart = cursor;
+      operators = [];
+      if (place === 'script' && depth === 0) documents.position = lineStart;
+      if (text[cursor] !== '\n') {
+        wordStart = commandStart = true;
+        continue;
+      }
+    }
+    // (( 1 << n )) is arithmetic and holds no here-document.
+    if (documents !== null && commandStart && char === '(' && text[cursor + 1] === '(') {
+      const end = endOfCommands(text, cursor + 1, reader, depth + 1, 'arithmetic');
+      if (end !== -1) {
+        cursor = end;
+        wordStart = commandStart = false;
+        continue;
+      }
     }
     if (/[\s;&|<>()]/.test(char)) {
       wordStart = true;
@@ -186,7 +229,11 @@ function endOfCommands(text, index, budget, depth, arithmetic) {
       if (char === '(') parentheses += 1;
       // The parenthesis behind a case pattern closes nothing.
       if (char === ')' && cases[cases.length - 1] !== parentheses) parentheses -= 1;
-      if (parentheses === 0) return cursor;
+      if (parentheses === 0 && place === 'script') parentheses = 1;
+      if (parentheses === 0) {
+        if (operators.length > 0) documents.read(lineStart, cursor - 1, operators, false, place);
+        return cursor;
+      }
       if (arithmetic && parentheses === 1 && text[cursor] !== ')') return -1;
       continue;
     }
@@ -202,11 +249,13 @@ function endOfCommands(text, index, budget, depth, arithmetic) {
       }
     }
     wordStart = commandStart = false;
-    const end = endOfPiece(text, cursor, budget, depth);
+    const end = endOfPiece(text, cursor, reader, depth);
     if (end === -1) return -1;
     cursor = end === 0 ? cursor + 1 : end;
   }
-  return -1;
+  if (place !== 'script') return -1;
+  if (operators.length > 0) documents?.read(lineStart, text.length, operators, false, place);
+  return text.length;
 }
 
 /**
@@ -220,7 +269,7 @@ function captureBracedVariable(text, dollarIndex, budget, inDouble) {
   if (match === null || !spendBudget(budget, match[0].length)) return null;
   const nameEnd = name.lastIndex;
   const operator = /^(?::?([-+=])|(\/)\/?)/.exec(text.slice(nameEnd, nameEnd + 2));
-  const end = endOfBraces(text, dollarIndex + 2, budget, 0, inDouble);
+  const end = endOfBraces(text, dollarIndex + 2, { budget, documents: null }, 0, inDouble);
   return {
     name: match[1],
     nameEnd,
@@ -265,6 +314,13 @@ function noteWorkLimit(diagnostics, budget) {
   }
 }
 
+const UNREAD_CODE = 'shell-parser-unread';
+
+function noteUnread(diagnostics) {
+  if (diagnostics.some((entry) => entry.code === UNREAD_CODE)) return;
+  diagnostics.push({ code: UNREAD_CODE, message: 'a quote or a command substitution in a run script never closes; the script was only read in part' });
+}
+
 function chargeAnalysisWork(context, amount = 1) {
   if (spendBudget(context.budget, amount)) return true;
   noteWorkLimit(context.diagnostics, context.budget);
@@ -286,8 +342,11 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
   const { doubleBrackets = true, line = false, word: wordMode = null } = options;
   const text = String(input);
   if (budget === null) budget = { remaining: 50000 };
+  const reader = { budget, documents: null };
   const tokens = [];
   let index = 0;
+  let quoteStart = 0;
+  let unreadFrom = -1;
   let quote = wordMode === 'double' ? '"' : null;
   let current = null;
 
@@ -383,6 +442,7 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
       const word = ensureWord();
       word.hadQuote = true;
       quote = quote === "'" ? null : "'";
+      quoteStart = index;
       index += 1;
       continue;
     }
@@ -396,13 +456,15 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
       const word = ensureWord();
       word.hadQuote = true;
       quote = quote === '"' ? null : '"';
+      quoteStart = index;
       index += 1;
       continue;
     }
 
     if (quote === null && (char === ' ' || char === '\t' || char === '\r' || (char === '\n' && wordMode !== null))) {
       finishWord();
-      index += 1;
+      // A masked here-document is one long run of blanks.
+      do index += 1; while (text[index] === ' ');
       continue;
     }
 
@@ -443,8 +505,9 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
 
     if (char === '$' && quote !== "'") {
       if (text.startsWith('$(', index)) {
-        const end = endOfSubstitution(text, index + 2, budget, 0);
+        const end = endOfSubstitution(text, index + 2, reader, 0);
         if (end !== -1 || !line) {
+          if (end === -1) unreadFrom = index + 2;
           addSubstitution(index + 2, end === -1 ? text.length : end, end === -1);
           index = end === -1 ? text.length : end;
           continue;
@@ -452,7 +515,7 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
       }
 
       if (quote === null && text[index + 1] === "'") {
-        const end = endOfEscaped(text, index + 2, "'", budget);
+        const end = endOfEscaped(text, index + 2, "'", reader);
         if (end !== -1) {
           const word = ensureWord();
           word.hadQuote = true;
@@ -499,8 +562,9 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
     }
 
     if (char === '`' && quote !== "'") {
-      const end = endOfEscaped(text, index + 1, '`', budget);
+      const end = endOfEscaped(text, index + 1, '`', reader);
       if (end !== -1 || !line) {
+        if (end === -1) unreadFrom = index + 1;
         addSubstitution(index + 1, end === -1 ? text.length : end, end === -1);
         index = end === -1 ? text.length : end;
         continue;
@@ -513,6 +577,20 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
 
   finishWord();
   if (budget.remaining === 0) noteWorkLimit(diagnostics, budget);
+  // A quote or a substitution that never closes was misread somewhere. The
+  // rest is read again line by line, so that no command in it is hidden.
+  if (unreadFrom === -1 && quote !== null) unreadFrom = quoteStart + 1;
+  if (unreadFrom !== -1 && wordMode === null && !line) {
+    noteUnread(diagnostics);
+    for (let start = unreadFrom; start < text.length && budget.remaining > 0;) {
+      const newline = text.indexOf('\n', start);
+      const end = newline === -1 ? text.length : newline;
+      pushOperator(tokens, 'newline', baseOffset + start, baseOffset + start);
+      tokens.push(...lexShell(text.slice(start, end), baseOffset + start, depth, diagnostics, budget, { doubleBrackets, line: true }));
+      start = end + 1;
+    }
+    return tokens;
+  }
   return doubleBrackets && wordMode === null ? markTestRegions(tokens) : tokens;
 }
 
@@ -615,67 +693,122 @@ function pipelineFeedsPosixShell(commandText) {
   return parseHeredocLine(commandText).some((heredoc) => heredoc.shellFed);
 }
 
-/** A search for the first line with some text, from a line on. Many searches cost one pass. */
+/**
+ * A search for the first line with some text, from a position on. A line that
+ * goes on behind a closing parenthesis is found by its text up to there. Many
+ * searches cost one pass.
+ */
 function lineFinder(lines) {
   const indexes = new Map();
-  return (withoutTabs, text, from) => {
+  const add = (byText, key, index) => {
+    if (byText.has(key)) byText.get(key).push(index);
+    else byText.set(key, [index]);
+  };
+  return (withoutTabs, wanted, from) => {
     if (!indexes.has(withoutTabs)) {
       const byText = new Map();
       for (const [index, line] of lines.entries()) {
         const key = withoutTabs ? line.text.replace(/^\t+/, '') : line.text;
-        if (byText.has(key)) byText.get(key).push(index);
-        else byText.set(key, [index]);
+        add(byText, key, index);
+        const closing = key.indexOf(')') + 1;
+        if (closing > 1 && closing < key.length) add(byText, key.slice(0, closing), index);
       }
       indexes.set(withoutTabs, byText);
     }
-    const found = indexes.get(withoutTabs).get(text) ?? [];
+    const found = indexes.get(withoutTabs).get(wanted) ?? [];
     let low = 0;
     let high = found.length;
     while (low < high) {
       const middle = (low + high) >> 1;
-      if (found[middle] < from) low = middle + 1;
+      if (lines[found[middle]].start < from) low = middle + 1;
       else high = middle;
     }
     return found[low] ?? -1;
   };
 }
 
-function extractHeredocs(script, budget = null, diagnostics = []) {
-  const lines = lineMap(script);
-  const heredocs = [];
-  const findLine = lineFinder(lines);
+/** The here-documents of a script or of a command in backticks, in the order of their text. */
+class HereDocuments {
+  constructor(text, budget, diagnostics) {
+    this.text = text;
+    this.budget = budget;
+    this.diagnostics = diagnostics;
+    this.lines = lineMap(text);
+    this.findLine = lineFinder(this.lines);
+    this.found = [];
+    // The start of the last line that was read with nothing open.
+    this.position = 0;
+  }
 
-  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
-    const line = lines[lineIndex];
-    if (!line.text.includes('<<')) continue;
-    const operators = parseHeredocLine(line.text, budget, diagnostics);
-    if (operators.length === 0) continue;
+  collect() {
+    const { text } = this;
+    if (!text.includes('<<')) return this.found;
+    const reader = { budget: this.budget, documents: this };
+    if (endOfCommands(text, 0, reader, 0, 'script') !== -1) return this.found;
+    // Something never closes. From that line on, every line is read alone.
+    this.found = this.found.filter((document) => document.operatorStart < this.position);
+    for (let start = this.position; start < text.length;) {
+      const newline = text.indexOf('\n', start);
+      const end = newline === -1 ? text.length : newline;
+      const next = text.slice(start, end).includes('<<') ? this.read(start, end, null, end < text.length, 'script') : end;
+      start = Math.max(next, end === next ? end : start) + 1;
+    }
+    return this.found;
+  }
 
-    let nextBodyLine = lineIndex + 1;
-    for (const operator of operators) {
-      const closeIndex = findLine(operator.stripTabs, operator.delimiter, nextBodyLine);
-      // Text without an end is either no here-document, as in (( 1 << n )), or
-      // runs to the end of the script. So it is read both ways.
-      const closed = closeIndex !== -1;
-      if (!closed && !operator.shellFed) continue;
-      const bodyStart = nextBodyLine < lines.length ? lines[nextBodyLine].start : script.length;
-      heredocs.push({
-        delimiter: operator.delimiter,
+  /**
+   * Add the here-documents of the commands from `start` to `end`. `operators`
+   * are the places of their <<, or null for all that are found.
+   * @returns {number} Where the shell reads on.
+   */
+  read(start, end, operators, hasBody, place) {
+    let commands = this.text.slice(start, end);
+    for (const { maskStart, maskEnd } of this.found) {
+      if (maskEnd <= start || maskStart >= end) continue;
+      commands = commands.slice(0, maskStart - start) + ' '.repeat(maskEnd - maskStart) + commands.slice(maskEnd - start);
+    }
+    let next = end;
+    for (const operator of parseHeredocLine(commands, this.budget, this.diagnostics)) {
+      const operatorStart = start + operator.operatorIndex;
+      if (operators !== null && !operators.includes(operatorStart)) continue;
+      const bodyStart = Math.min(next + 1, this.text.length);
+      const close = hasBody ? this.findEnd(operator, bodyStart, place) : null;
+      // Text without an end is either no here-document or runs to the end of
+      // the script. So it is read both ways.
+      if (close === null && !operator.shellFed) continue;
+      this.found.push({
         expands: !operator.quoted,
-        commandLine: lineIndex,
-        operatorStart: line.start + operator.operatorIndex,
-        commandText: line.text,
+        operatorStart,
         shellFed: operator.shellFed,
         bodyStart,
-        contentEnd: closed ? lines[closeIndex].start : script.length,
+        contentEnd: close === null ? this.text.length : close.start,
         maskStart: bodyStart,
-        maskEnd: closed ? lines[closeIndex].end : bodyStart,
+        maskEnd: close === null ? bodyStart : close.end,
       });
-      if (closed) nextBodyLine = closeIndex + 1;
+      if (close !== null) next = close.end;
     }
-    lineIndex = nextBodyLine - 1;
+    return next;
   }
-  return heredocs;
+
+  findEnd({ stripTabs, delimiter }, from, place) {
+    const line = this.findLine(stripTabs, delimiter, from);
+    // bash also ends a here-document at "EOF)" in a substitution.
+    const closing = place === 'substitution' ? this.findLine(stripTabs, `${delimiter})`, from) : -1;
+    if (line === -1 && closing === -1) return null;
+    if (closing === -1 || (line !== -1 && line < closing)) return this.lines[line];
+    const { start, text } = this.lines[closing];
+    return { start, end: start + text.indexOf(delimiter) + delimiter.length };
+  }
+
+  /** The same for the text of a command in backticks. */
+  readInside(start, end) {
+    const text = this.text.slice(start, end);
+    if (!text.includes('<<')) return;
+    for (const inner of new HereDocuments(text, this.budget, this.diagnostics).collect()) {
+      for (const key of ['operatorStart', 'bodyStart', 'contentEnd', 'maskStart', 'maskEnd']) inner[key] += start;
+      this.found.push(inner);
+    }
+  }
 }
 
 function maskHeredocBodies(script, heredocs) {
@@ -1285,6 +1418,26 @@ function strongestUse(parts, state, context, depth) {
   return { found, incomplete };
 }
 
+/** The attacker text in the here-documents of a substitution, or null. */
+function heredocUse(tokens, state, context, depth) {
+  if (context.heredocs.length === 0 || depth >= 8) return null;
+  for (const token of tokens) {
+    if (!chargeAnalysisWork(context, 1)) return null;
+    const heredoc = token.type === 'operator' ? context.heredocsByOperator.get(token.start) : undefined;
+    if (heredoc !== undefined && !heredoc.shellFed) {
+      const { found } = strongestUse(heredoc.parts, state, context, depth);
+      if (found !== null) return found;
+    }
+    for (const part of token.parts ?? []) {
+      const nested = part.kind === 'substitution' ? heredocUse(part.tokens, state, context, depth + 1) : null;
+      if (nested !== null) return nested;
+    }
+  }
+  return null;
+}
+
+// The shell keeps text of an earlier command in these, such as its last argument in $_.
+const EARLIER_TEXT_NAMES = new Set(['_', 'BASH_ARGV', 'BASH_COMMAND', 'BASH_REMATCH', 'MATCH', 'match']);
 const PLAIN_LIST_OPERATORS = new Set(['newline', ';', '&&', '||', '|', '<', '>', '>>', '>|', '<>']);
 
 /**
@@ -1296,8 +1449,7 @@ const PLAIN_LIST_OPERATORS = new Set(['newline', ';', '&&', '||', '|', '<', '>',
 function plainCommands(tokens) {
   for (const [index, token] of tokens.entries()) {
     if (token.type === 'word') {
-      // $_ is the last argument of the command before.
-      if (token.parts.some((part) => part.kind === 'var' && part.name === '_')) return null;
+      if (token.parts.some((part) => part.kind === 'var' && EARLIER_TEXT_NAMES.has(part.name))) return null;
       continue;
     }
     const beside = (at) => tokens[at]?.type === 'operator' && (at < index ? tokens[at].end === token.start : tokens[at].start === token.end) ? tokens[at].operator : null;
@@ -1310,6 +1462,18 @@ function plainCommands(tokens) {
   return commands.every((command) => command.classification.frameOps.length === 0) ? commands : null;
 }
 
+/** A tainted name given to a command without its $, as in `printenv NAME`. */
+function namedUse(command, words, state) {
+  const [candidate] = command.classification.candidates;
+  if (candidate === undefined || QUIET_COMMANDS.has(candidate.baseName) || ARGUMENT_COPIES.has(candidate.baseName)) return null;
+  for (const word of words.slice(candidate.effectiveIndex + 1)) {
+    const name = staticWordText(word);
+    const provenance = name === null ? undefined : state.get(name);
+    if (provenance !== undefined) return { part: { name, start: word.start, end: word.end }, provenance, level: 'full' };
+  }
+  return null;
+}
+
 /**
  * How attacker text reaches the output of one command substitution. It counts
  * as the attacker's own text unless the whole substitution was understood and
@@ -1320,8 +1484,9 @@ function outputTaint({ tokens, unread }, state, context, depth) {
   let strongest = null;
   let incomplete = false;
   for (const token of tokens) {
-    if (token.type !== 'word') continue;
-    const use = strongestUse(token.parts, state, context, depth);
+    const parts = token.type === 'word' ? token.parts : context.heredocsByOperator.get(token.start)?.parts;
+    if (parts === undefined) continue;
+    const use = strongestUse(parts, state, context, depth);
     incomplete ||= use.incomplete;
     if (use.found === null) continue;
     uses.set(token, use.found);
@@ -1346,9 +1511,10 @@ function outputTaint({ tokens, unread }, state, context, depth) {
     }
     fromInput = strongerUse(fromInput, piped);
     piped = null;
+    const words = command.filter((item) => item.type === 'word').map((item) => item.word);
+    fromArguments = strongerUse(fromArguments, namedUse(command, words, state));
     const any = strongerUse(fromArguments, fromInput);
     if (any === null) continue;
-    const words = command.filter((item) => item.type === 'word').map((item) => item.word);
     const kind = commandOutputKind(command, words, context, uses, state);
     let output = { ...any, level: 'full' };
     if (kind === 'plain' && !mixed) output = { ...any, level: 'weak' };
@@ -1851,6 +2017,8 @@ function analyzeTokens(tokens, state, events, context) {
         for (const part of word.parts) {
           if (part.kind === 'substitution') {
             analyzeTokens(part.tokens, new TaintState(stateWithLiveAssignments(preCommandState, state)), events, { ...context, depth: context.depth + 1 });
+            const use = heredocUse(part.tokens, preCommandState, context, 0);
+            if (use !== null) addEvent(events, { ...part, name: use.part.name }, use.provenance, 'redirection-target', item.operator);
             continue;
           }
           if (part.kind !== 'var' || item.operator === '<<' || item.operator === '<<-') continue;
@@ -1891,9 +2059,12 @@ function analyzeTokens(tokens, state, events, context) {
         );
       }
 
-      for (const part of word.parts) {
+      for (const written of word.parts) {
+        // Text from a here-document in a substitution is used like a variable.
+        const use = written.kind === 'substitution' && !assignmentContext ? heredocUse(written.tokens, preCommandState, context, 0) : null;
+        const part = use === null ? written : { ...written, kind: 'var', name: use.part.name };
         if (part.kind !== 'var') continue;
-        const provenance = preCommandState.get(part.name);
+        const provenance = use === null ? preCommandState.get(part.name) : use.provenance;
         if (provenance !== undefined && part.prompt === true) {
           addEvent(events, part, provenance, 'prompt-expansion');
           continue;
@@ -1948,6 +2119,9 @@ function analyzeTokens(tokens, state, events, context) {
       if (heredoc !== undefined && !context.scannedHeredocs.has(heredoc.operatorStart)) {
         context.scannedHeredocs.add(heredoc.operatorStart);
         scanOneHeredoc(context.script, heredoc, state, events, context);
+        for (const part of heredoc.shellFed ? [] : heredoc.parts) {
+          if (part.kind === 'substitution') analyzeTokens(part.tokens, new TaintState(state), events, { ...context, depth: context.depth + 1 });
+        }
       }
     }
   }
@@ -1958,6 +2132,15 @@ function scanHeredocVariable(text, dollarIndex, budget = null) {
   return captureSimpleVariable(text, text[dollarIndex + 1] === '{' ? dollarIndex + 1 : dollarIndex, budget);
 }
 
+/** The expansions in the body of a here-document. The shell reads it like text between double quotes. */
+function heredocParts(text, { expands, bodyStart, contentEnd, maskEnd }, baseOffset, depth, diagnostics, budget, doubleBrackets) {
+  if (!expands || maskEnd === bodyStart) return [];
+  const body = text.slice(bodyStart, contentEnd);
+  if (!/[$`]/.test(body)) return [];
+  const words = lexShell(body, baseOffset + bodyStart, depth, diagnostics, budget, { doubleBrackets, line: true, word: 'double' });
+  return words.flatMap((word) => word.parts).filter((part) => part.kind !== 'literal');
+}
+
 function analyzeShellText(text, initialState, events, options) {
   const baseOffset = options.baseOffset ?? 0;
   const depth = options.depth ?? 0;
@@ -1965,14 +2148,15 @@ function analyzeShellText(text, initialState, events, options) {
   const heredocBudget = options.heredocBudget ?? { remaining: 50000 };
   const lexBudget = options.lexBudget ?? { remaining: 50000 };
   const analysisBudget = options.analysisBudget ?? options.budget ?? { remaining: 50000 };
-  const heredocs = extractHeredocs(text, heredocBudget, diagnostics).map((heredoc) => ({
+  const doubleBrackets = options.doubleBrackets !== false;
+  const found = new HereDocuments(text, heredocBudget, diagnostics).collect();
+  const tokens = lexShell(maskHeredocBodies(text, found), baseOffset, depth, diagnostics, lexBudget, { doubleBrackets });
+  const heredocs = found.map((heredoc) => ({
     ...heredoc,
     baseOffset,
     operatorStart: heredoc.operatorStart + baseOffset,
+    parts: heredocParts(text, heredoc, baseOffset, depth, diagnostics, lexBudget, doubleBrackets),
   }));
-  const masked = maskHeredocBodies(text, heredocs);
-  const doubleBrackets = options.doubleBrackets !== false;
-  const tokens = lexShell(masked, baseOffset, depth, diagnostics, lexBudget, { doubleBrackets });
   analyzeTokens(tokens, initialState, events, {
     functionNames: definedFunctionNames(tokens),
     depth,
@@ -1981,7 +2165,7 @@ function analyzeShellText(text, initialState, events, options) {
     heredocBudget,
     lexBudget,
     analysisBudget,
-    taintClearingEnabled: options.taintClearingEnabled !== false && heredocBudget.truncated !== true,
+    taintClearingEnabled: options.taintClearingEnabled !== false && heredocBudget.truncated !== true && !diagnostics.some((entry) => entry.code === UNREAD_CODE),
     heredocs,
     heredocsByOperator: new Map(heredocs.map((entry) => [entry.operatorStart, entry])),
     scannedHeredocs: new Set(),
@@ -2012,10 +2196,14 @@ export function analyzeShellTaint(script, initialTaint, { shell = 'bash' } = {})
   const events = [];
   const diagnostics = [];
   const analyzed = analyzeShellText(text, state, events, { baseOffset: 0, depth: 0, diagnostics, doubleBrackets: DOUBLE_BRACKET_SHELLS.has(shell) });
-  // The text behind a here-document without an end is read twice. Each use counts once.
+  // Text behind something that never closes is read twice. Each use counts once.
   const inHeredoc = new Set(events.filter((event) => event.kind === 'shell-fed-heredoc').map((event) => event.start));
+  const unread = diagnostics.some((entry) => entry.code === UNREAD_CODE);
+  const counted = new Set();
   for (let index = events.length - 1; index >= 0; index -= 1) {
-    if (events[index].kind !== 'shell-fed-heredoc' && inHeredoc.has(events[index].start)) events.splice(index, 1);
+    const { kind, start } = events[index];
+    if ((kind !== 'shell-fed-heredoc' && inHeredoc.has(start)) || (unread && counted.has(start))) events.splice(index, 1);
+    counted.add(start);
   }
   events.sort((left, right) => left.start - right.start || left.end - right.end || compareText(left.sourceEnv, right.sourceEnv));
   return { events, tokens: analyzed.tokens, heredocs: analyzed.heredocs, diagnostics };
