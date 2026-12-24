@@ -451,6 +451,7 @@ test('actions/expression-dataflow follows text that a builtin stores under a nam
     'bash -c \'echo "$1"\' _ "$T"',
     'printf -v x \'%s\' "$T"\necho "$x"',
     'printf -v x \'%s\' "$T"\nprintf -v x a\ntar $x',
+    'x="$T"\nprintf -v x %d "$x"\n(( x > 3 ))',
     ': "${x:=$T}"\necho "$x"',
   ]);
 });
