@@ -504,3 +504,126 @@ test('k8s/run-as-root-user requires container list items', async (t) => {
     assert.equal((await rootFindings(t, `kind: Pod\nspec:\n  ${name}:\n  - securityContext:\n      runAsUser: 0\n`)).length, 1);
   }
 });
+
+test('the container rules for Kubernetes read every YAML form', async (t) => {
+  const context = 'x: &x {allowPrivilegeEscalation: yes, runAsNonRoot: no}\n';
+  const forms = [
+    `${context}kind: Pod\nspec:\n  containers:\n  - securityContext: *x\n`,
+    `${context}kind: Pod\nspec:\n  containers:\n  - securityContext:\n      <<: *x\n`,
+    '{"kind": "Pod", "spec": {"containers": [{"securityContext":\n  {"allowPrivilegeEscalation": true, "runAsUser": 0}}]}}\n',
+    'kind: Pod\nspec:\n  containers: [\n    {securityContext: {"allowPrivilege\\x45scalation": true,\n      runAsUser: 0}}]\n',
+  ];
+  for (const text of forms) {
+    assert.equal((await escalationFindings(t, text)).length, 1, text);
+    assert.equal((await rootFindings(t, text)).length, 1, text);
+  }
+});
+
+test('Kubernetes rules read settings after every Helm action form of the review', async (t) => {
+  const forms = [
+    [['{{- if .Values.sc }}{{- toYaml .Values.sc | nindent 6 }}{{- end }}']],
+    [['{{- end }}{{- end }}']],
+    [['{{ .a }}{{ .b }}']],
+    [['{{- if .Values.p }}priorityClassName: {{ .Values.p }}{{- end }}']],
+    [['{{- if eq .Values.k "}}" }}']],
+    [[String.raw`{{- fail "a \"}} b" }}`]],
+    [['{{/* a {{ x }} b */}}']],
+    [['{{`{{ raw }}`}}']],
+    [['# {{ old }}', '{{- if .Values.sc }}']],
+  ];
+  for (const [actions] of forms) {
+    const text = [
+      'kind: Deployment',
+      'spec:',
+      '  template:',
+      '    spec:',
+      ...actions.map((line) => `      ${line}`),
+      '      hostNetwork: true',
+      '      containers:',
+      '        - name: a',
+      '          securityContext:',
+      '            privileged: true',
+      '            runAsUser: 0',
+      '            allowPrivilegeEscalation: true',
+      '',
+    ].join('\n');
+    const result = await scanTree(t, { 'charts/a/templates/d.yaml': text });
+    assert.deepEqual(result.diagnostics, [], actions[0]);
+    const host = 4 + actions.length + 1;
+    const lines = new Map();
+    for (const finding of result.findings) {
+      if (finding.ruleId.startsWith('k8s/')) lines.set(finding.ruleId, finding.line);
+    }
+    assert.deepEqual(Object.fromEntries(lines), {
+      'k8s/allow-privilege-escalation': host + 6,
+      'k8s/host-network-enabled': host,
+      'k8s/privileged-container': host + 4,
+      'k8s/run-as-root-user': host + 5,
+    }, actions[0]);
+  }
+});
+
+test('Kubernetes rules keep a Helm action inside a value readable', async (t) => {
+  const text = [
+    'kind: Deployment',
+    'metadata:',
+    '  labels:',
+    '    name: {{ .Release.Name }}-x',
+    '    image: "{{ .Values.r }}:{{ .Values.t }}"',
+    'spec:',
+    '  template:',
+    '    spec:',
+    '      containers:',
+    '        - name: a',
+    '          securityContext:',
+    '            runAsUser: 0',
+    '',
+  ].join('\n');
+  const result = await scanTree(t, { 'charts/a/templates/d.yaml': text });
+  assert.deepEqual(result.diagnostics, []);
+  assert.deepEqual(byRule(result, 'k8s/run-as-root-user').map((finding) => finding.line), [12]);
+});
+
+test('Kubernetes rules diagnose a syntax error that remains after Helm masking', async (t) => {
+  const text = [
+    'kind: Pod',
+    'metadata:',
+    '  name: "unclosed',
+    '{{- if .Values.x }}',
+    'spec:',
+    '  containers:',
+    '  - name: a',
+    '',
+  ].join('\n');
+  const result = await scanTree(t, { 'charts/a/templates/d.yaml': text });
+  assert.ok(result.diagnostics.some((entry) => entry.code === 'yaml-syntax'));
+});
+
+test('Kubernetes rules give one yaml-syntax diagnostic for one broken manifest', async (t) => {
+  const text = 'kind: Pod\nmetadata:\n  name: "unclosed\nspec:\n  containers:\n  - name: a\n';
+  const result = await scanTree(t, { 'k8s/pod.yaml': text });
+  assert.equal(result.diagnostics.filter((entry) => entry.code === 'yaml-syntax').length, 1);
+});
+
+test('Kubernetes rules read a line with many Helm actions once', async (t) => {
+  const start = 'kind: Pod\nspec:\n  hostNetwork: true\n  subdomain: ';
+  const text = `${start}${'{{ .a }}b'.repeat(100_000)}\n`;
+  const before = process.memoryUsage().rss;
+  const result = await scanTree(t, { 'charts/a/templates/d.yaml': text });
+  assert.deepEqual(byRule(result, 'k8s/host-network-enabled').map((finding) => finding.line), [3]);
+  assert.ok(process.memoryUsage().rss - before < 1_000_000_000);
+});
+
+test('Kubernetes rules read on after a quote character inside a Helm action', async (t) => {
+  const text = [
+    'kind: Pod',
+    'spec:',
+    `  subdomain: {{ printf "%c" '"' }}`,
+    '  {{- if .a }}{{ .b }}{{ end }}',
+    '  hostNetwork: true',
+    '',
+  ].join('\n');
+  const result = await scanTree(t, { 'charts/a/templates/d.yaml': text });
+  assert.deepEqual(result.diagnostics, []);
+  assert.deepEqual(byRule(result, 'k8s/host-network-enabled').map((finding) => finding.line), [5]);
+});

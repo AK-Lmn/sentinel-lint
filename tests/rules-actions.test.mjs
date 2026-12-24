@@ -842,3 +842,57 @@ test('actions/pull-request-target-checkout allows a trusted ref', async (t) => {
   );
   assert.equal(byRule(result, 'actions/pull-request-target-checkout').length, 0);
 });
+
+test('actions/expression-dataflow still flags tainted data in arithmetic comparison operands', async (t) => {
+  for (const script of [
+    'if [[ $T -eq 1 ]]; then echo ok; fi',
+    'if [[ "${T}" -gt 5 ]]; then echo ok; fi',
+    'if [[ 1 -lt "$T" ]]; then echo ok; fi',
+  ]) {
+    const result = await scanTree(t, {
+      '.github/workflows/a.yml': `on: pull_request\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - env:\n          T: \${{ github.head_ref }}\n        run: ${script}\n`,
+    });
+    assert.ok(byRule(result, 'actions/expression-dataflow').length >= 1, script);
+  }
+});
+
+test('actions/expression-dataflow accepts arithmetic on command output copies', async (t) => {
+  const result = await scanTree(t, {
+    '.github/workflows/a.yml': `on: pull_request\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - env:\n          T: \${{ github.head_ref }}\n        run: |\n          COUNT=$(gh api repos/example --field q="$T" -q .size)\n          if [[ "$COUNT" -gt 0 ]]; then echo big; fi\n`,
+  });
+  assert.equal(byRule(result, 'actions/expression-dataflow').length, 0);
+});
+
+test('actions/expression-dataflow accepts tainted data in string comparisons inside [[ ]]', async (t) => {
+  for (const script of [
+    'if [[ "${T}" = "main" ]]; then echo ok; fi',
+    'if [[ ${T} == release-* ]]; then echo ok; fi',
+    'if [[ -n ${T} && ${T} != "x" ]]; then echo ok; fi',
+    'if [[ ${T} =~ ^fix ]]; then echo ok; fi',
+  ]) {
+    const result = await scanTree(t, {
+      '.github/workflows/a.yml': `on: pull_request\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - env:\n          T: \${{ github.head_ref }}\n        run: ${script}\n`,
+    });
+    assert.equal(byRule(result, 'actions/expression-dataflow').length, 0, script);
+  }
+});
+
+test('actions/expression-dataflow flags dangerous sinks fed through non passthrough copies', async (t) => {
+  for (const script of [
+    'V=$(git log -1 --format=%B "$T")\neval "$V"',
+    'V=$(gh api repos/x -q .name --field q="$T")\nsh -c "$V"',
+    'V=$(jq -r .x <<< "$T")\n$V --run',
+  ]) {
+    const result = await scanTree(t, {
+      '.github/workflows/a.yml': `on: pull_request\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - env:\n          T: \${{ github.head_ref }}\n        run: |\n          ${script.split('\n').join('\n          ')}\n`,
+    });
+    assert.ok(byRule(result, 'actions/expression-dataflow').length >= 1, script);
+  }
+});
+
+test('actions/expression-dataflow accepts data reads of command output copies', async (t) => {
+  const result = await scanTree(t, {
+    '.github/workflows/a.yml': `on: pull_request\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - env:\n          T: \${{ github.head_ref }}\n        run: |\n          V=$(gh api repos/example -q .id --field q="$T")\n          echo "got $V"\n`,
+  });
+  assert.equal(byRule(result, 'actions/expression-dataflow').length, 0);
+});

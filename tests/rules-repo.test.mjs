@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { byRule, scanTree } from './helpers.mjs';
 
-const TOKEN = `ghp_${'A'.repeat(36)}`;
+const TOKEN = `ghp_u8jzPde0IgxLd6GncfBAepfJBd0Kh8oOOL8d`;
 
 test('repo/hardcoded-token flags a vendor token shape', async (t) => {
   const result = await scanTree(t, { 'src/config.js': `export const key = "${TOKEN}";\n` });
@@ -110,7 +110,7 @@ test('repo/missing-security-policy warns when no policy exists', async (t) => {
   const result = await scanTree(t, { 'package.json': '{"name": "demo"}\n' });
   const findings = byRule(result, 'repo/missing-security-policy');
   assert.equal(findings.length, 1);
-  assert.equal(findings[0].file, null);
+  assert.equal(findings[0].file, '.');
   assert.equal(findings[0].severity, 'warning');
   assert.match(findings[0].message, /No SECURITY.md/);
 });
@@ -328,5 +328,113 @@ test('repo/committed-dotenv respects rule-specific file suppression', async (t) 
     ].join('\n'),
   });
 
+  assert.equal(byRule(result, 'repo/committed-dotenv').length, 0);
+});
+
+test('repo/committed-dotenv ignores values that name themselves placeholders', async (t) => {
+  const result = await scanTree(t, {
+    '.env': [
+      'OPENAI_API_KEY=your-openai-api-key',
+      'TOKEN_ONE=ADD_YOUR_TOKEN_HERE',
+      'TOKEN_TWO=replace-with-your-token',
+      'TOKEN_THREE=ghp_PLACEHOLDER_NOT_A_REAL_TOKEN',
+      'PROJECT=[your-project-id]',
+      'AWS_KEY=AKIAIOSFODNN7EXAMPLE',
+      'AWS_SECRET=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+      'SAMPLE=sk-xxxxxxxxxxxxxxxxxxxx',
+      'LOCAL=http://localhost:8080',
+      'DATABASE_URL=postgres://user@localhost/db',
+      'FEATURE=true',
+    ].join('\n') + '\n',
+  });
+  assert.equal(byRule(result, 'repo/committed-dotenv').length, 0);
+});
+
+test('repo/committed-dotenv still flags localhost URLs with a password and random looking values', async (t) => {
+  for (const value of [
+    'postgres://user:syntheticSecret1@localhost/db',
+    'x7F2k9dLm4pQ8wRtZ1yU5vBn3jKplaceholder',
+  ]) {
+    const result = await scanTree(t, { '.env': `PASSWORD=${value}\n` });
+    assert.equal(byRule(result, 'repo/committed-dotenv').length, 1, value);
+  }
+});
+
+test('repo/missing-security-policy recognizes README extensions beyond markdown', async (t) => {
+  for (const name of ['README.rst', 'README.txt', 'README.mdown', 'README.mkd', 'README.markdown', 'README.adoc', 'README']) {
+    const result = await scanTree(t, { [name]: 'A project without policy text.\n', 'package.json': '{}\n' });
+    const findings = byRule(result, 'repo/missing-security-policy');
+    assert.equal(findings.length, 1, name);
+    assert.equal(findings[0].file, name, name);
+  }
+});
+
+test('repo/missing-security-policy still warns when a README speaks of security', async (t) => {
+  for (const text of [
+    '# demo\n\nSets a strict Content Security Policy header.\n',
+    '# demo\n\nThis project has no security policy.\n',
+    '# demo\n\n## Security\n\nPasswords are hashed.\n',
+    '# demo\n\n## Security groups\n\nOpen port 22.\n',
+    '# demo\n\nThis tool reports vulnerabilities in dependencies.\n',
+    '# demo\n\nTo report a vulnerability, email the maintainers.\n',
+  ]) {
+    const result = await scanTree(t, { 'README.md': text, 'package.json': '{}\n' });
+    const findings = byRule(result, 'repo/missing-security-policy');
+    assert.equal(findings.length, 1, text);
+    assert.equal(findings[0].file, 'README.md');
+  }
+});
+
+const HEX = '9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c';
+const ACCESS_KEY = ['AKIA', 'Z7Q2M4N6P3R5T2WX'].join('');
+
+test('repo/committed-dotenv reports a real looking value beside a placeholder word or a local host', async (t) => {
+  for (const value of [
+    `http://localhost:3000/mcp?api_key=${HEX}`,
+    'http://localhost:3000/mcp?password=hunter',
+    `"http://127.0.0.1/#access_token=${HEX}"`,
+    `http://127.0.0.1/#access_token=${HEX}`,
+    `true#${HEX}`,
+    `http://localhost:3000/hooks/${HEX}`,
+    `https://${HEX}@localhost/x`,
+    `https://${TOKEN}@localhost/x`,
+    `http://localhost:3000/${TOKEN}`,
+    'postgres://app@localhost/db?password=syntheticSecret',
+    'Winter2024!@localhost',
+    'hunter@localhost',
+    `your-${HEX}`,
+    `change-me-${HEX}`,
+    `${HEX}-placeholder`,
+    `replace-with-${HEX.slice(0, 32)}`,
+    'your-3f2b8c1d-9e4a-4b7c-8d6f-1a2b3c4d5e6f',
+    'your-9f8e7d6c5b4a',
+    `your-key-${ACCESS_KEY}`,
+    `[your-${HEX}]`,
+    `[your ${TOKEN}]`,
+    'your-xoxb-123456789012-123456789012-aB3dE5gH7jK9',
+    'x7F2k9dLm4pQ_8wRtZ1yU5vBn-placeholder',
+    'your_db=postgres://admin:hunter@db.prod.example/x',
+    'change-meXyzzy',
+  ]) {
+    const result = await scanTree(t, { '.env': `API_SECRET=${value}\n` });
+    assert.equal(byRule(result, 'repo/committed-dotenv').length, 1, value);
+  }
+});
+
+test('repo/committed-dotenv accepts placeholders with short numbers and plain local addresses', async (t) => {
+  const result = await scanTree(t, {
+    '.env': [
+      'A=your-gpt4o-mini-key',
+      'B=replace-with-32-byte-key',
+      'C=your_project_id_2024',
+      'D=change-me',
+      'E=change_me_in_production',
+      'F=http://localhost:4200/api/v1/master',
+      'G=redis://localhost:6379/0',
+      'H=127.0.0.1',
+      'I=http://host.docker.internal:8080/',
+      'J=postgresql://postgres@127.0.0.1:5432/app',
+    ].join('\n') + '\n',
+  });
   assert.equal(byRule(result, 'repo/committed-dotenv').length, 0);
 });
