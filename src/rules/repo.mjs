@@ -946,6 +946,134 @@ const pythonFlaskDebugTrue = defineRule({
   },
 });
 
+const HASHLIB_FUNCTIONS = new Set(['md5', 'sha1', 'new']);
+
+/** The text of a call argument list at its own level, nested brackets blanked. */
+function topLevelArguments(args) {
+  let depth = 0;
+  let out = '';
+  for (const char of args) {
+    if (char === '(' || char === '[' || char === '{') {
+      depth += 1;
+      out += ' ';
+    } else if (char === ')' || char === ']' || char === '}') {
+      depth = Math.max(0, depth - 1);
+      out += ' ';
+    } else {
+      out += depth === 0 ? char : ' ';
+    }
+  }
+  return out;
+}
+
+/** Where the first argument of a masked call ends, or -1 when there is only one. */
+function firstArgumentEnd(args) {
+  let depth = 0;
+  for (let index = 0; index < args.length; index += 1) {
+    const char = args[index];
+    if (char === '(' || char === '[' || char === '{') depth += 1;
+    else if (char === ')' || char === ']' || char === '}') depth = Math.max(0, depth - 1);
+    else if (char === ',' && depth === 0) return index;
+  }
+  return -1;
+}
+
+/**
+ * Where hashlib.md5, hashlib.sha1 or hashlib.new with a weak name is called,
+ * through the module or an imported name, without usedforsecurity=False.
+ * Calls are read from the masked text, so comments and strings do not fire;
+ * the name given to hashlib.new is read back from the original text at the
+ * same offsets, because the mask blanks string contents.
+ */
+function weakHashCalls(masked, text, onLimit) {
+  // `hashlib.md5(...)` is reported with or without its import.
+  const moduleNames = new Set(['hashlib']);
+  const functionNames = new Map();
+  const calls = [];
+  for (const match of masked.matchAll(PYTHON_IMPORT_OR_CALL_RE)) {
+    const { module, bracket, names, modules, name, attribute } = match.groups;
+    if (name !== undefined) {
+      if (attribute === undefined || HASHLIB_FUNCTIONS.has(attribute)) {
+        calls.push({ index: match.index, name, attribute, openParen: match.index + match[0].length - 1 });
+      }
+      continue;
+    }
+    if (module !== undefined && module !== 'hashlib') continue;
+    const entries = (bracket ?? names ?? modules ?? '').replace(/\\\r?\n/g, ' ').split(',');
+    for (const entry of entries) {
+      const imported = PYTHON_IMPORT_NAME_RE.exec(entry.trim());
+      if (!imported) continue;
+      const [, original, alias] = imported;
+      if (module === undefined) {
+        if (original === 'hashlib') moduleNames.add(alias ?? original);
+      } else if (original === '*') {
+        for (const fn of HASHLIB_FUNCTIONS) functionNames.set(fn, fn);
+      } else if (HASHLIB_FUNCTIONS.has(original)) {
+        functionNames.set(alias ?? original, original);
+      }
+    }
+  }
+
+  const findings = [];
+  let scanned = 0;
+  for (const call of calls) {
+    const original = call.attribute === undefined ? functionNames.get(call.name) : call.attribute;
+    const known = call.attribute === undefined ? original !== undefined : moduleNames.has(call.name);
+    if (!known) continue;
+    if (scanned > MAX_ARGUMENT_CHARACTERS) {
+      onLimit();
+      break;
+    }
+    const args = readCallArgument(masked, call.openParen, (length) => {
+      scanned += length;
+    });
+    if (/(?<![\w.])usedforsecurity\s*=\s*False\b/.test(topLevelArguments(args))) continue;
+    if (original !== 'new') {
+      findings.push({ index: call.index, algorithm: original, viaNew: false });
+      continue;
+    }
+    const end = firstArgumentEnd(args);
+    const first = text.slice(call.openParen + 1, call.openParen + 1 + (end === -1 ? args.length : end)).trim();
+    const weak = /^(?:name\s*=\s*)?[rRfF]?('''|"""|'|")(md5|sha1)\1$/i.exec(first);
+    if (weak) findings.push({ index: call.index, algorithm: weak[2].toLowerCase(), viaNew: true });
+  }
+  return findings;
+}
+
+const pythonHashlibWeakHash = defineRule({
+  id: 'repo/python-hashlib-weak-hash',
+  title: 'Python hashlib called with a weak hash algorithm',
+  category: 'repo',
+  severity: 'warning',
+  cwe: 'CWE-328',
+  docsUrl: DOCS + 'repopython-hashlib-weak-hash',
+  rationale:
+    'MD5 and SHA-1 are cryptographically broken. Practical collision attacks exist for both, so neither is safe for signatures, integrity checks or password hashing.',
+  fix: 'Use hashlib.sha256 or a stronger algorithm, and a password hash such as hashlib.scrypt for passwords. If MD5 or SHA-1 is only a checksum with no security purpose, pass usedforsecurity=False to say so.',
+  appliesTo: ['**/*.py'],
+  check(ctx) {
+    const masked = maskPythonSource(ctx.text);
+    const calls = weakHashCalls(masked, ctx.text, () => {
+      ctx.diagnostic?.('call-scan-work-limit', `${ctx.path}: too many nested hashlib calls; later calls were not checked`);
+    });
+    const findings = [];
+    for (const call of calls) {
+      if (findings.length >= MAX_TOKENS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
+        break;
+      }
+      const { line, column } = positionAt(ctx.text, call.index);
+      const called = call.viaNew ? `hashlib.new("${call.algorithm}")` : `hashlib.${call.algorithm}`;
+      findings.push({
+        line,
+        column,
+        message: `${called} uses a weak hash algorithm. Use hashlib.sha256 or stronger, or pass usedforsecurity=False if this is only a checksum.`,
+      });
+    }
+    return findings;
+  },
+});
+
 export const repoRules = Object.freeze([
   hardcodedToken,
   dangerousEval,
@@ -957,4 +1085,5 @@ export const repoRules = Object.freeze([
   pythonSubprocessShellTrue,
   pythonTempfileMktemp,
   pythonFlaskDebugTrue,
+  pythonHashlibWeakHash,
 ]);
