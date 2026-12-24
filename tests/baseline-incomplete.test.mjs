@@ -1,0 +1,184 @@
+/**
+ * A baseline may quiet known findings. It must not turn a scan that could not
+ * check everything into a pass, and its text comes from the repository.
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdir, readFile, stat, symlink, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { runGitHubAction } from '../bin/github-action.mjs';
+import { applyBaseline, formatBaseline } from '../src/baseline.mjs';
+import { EXIT_CODES, run } from '../src/cli.mjs';
+import { scan } from '../src/engine.mjs';
+import { captureStream, makeTree } from './helpers.mjs';
+
+const TREE = { 'SECURITY.md': '# Security\n', 'src/app.js': 'eval(input);\n' };
+const UNREAD = 'a: 1\n'.repeat(1000);
+const LIMIT = '{"maxFileSize": 4500}\n';
+
+async function cli(root, ...args) {
+  const stdout = captureStream();
+  const stderr = captureStream();
+  const code = await run(['scan', '.', ...args], { stdout, stderr, cwd: root });
+  return { code, stdout: stdout.text(), stderr: stderr.text() };
+}
+
+async function action(root, inputs) {
+  const stdout = captureStream();
+  const stderr = captureStream();
+  const env = { GITHUB_WORKSPACE: root, GITHUB_OUTPUT: path.join(root, 'out.txt'), GITHUB_STEP_SUMMARY: path.join(root, 'summary.md') };
+  for (const [name, value] of Object.entries(inputs)) env[`SENTINEL_INPUT_${name}`] = value;
+  const code = await runGitHubAction(env, { stdout, stderr, cwd: root });
+  return { code, log: stdout.text() + stderr.text(), summary: await readFile(env.GITHUB_STEP_SUMMARY, 'utf8') };
+}
+
+const write = (root, name, text) => writeFile(path.join(root, name), text, 'utf8');
+
+/** Entries that match the current findings of a tree, written while it was complete. */
+async function known(t, tree = TREE) {
+  const root = await makeTree(t, { ...tree, '.sentinelrc.json': LIMIT });
+  assert.equal((await cli(root, '--write-baseline', 'baseline.json')).code, EXIT_CODES.ok);
+  assert.equal((await cli(root, '--baseline', 'baseline.json')).code, EXIT_CODES.ok);
+  return root;
+}
+
+async function link(t, target, name) {
+  try {
+    await symlink(target, name);
+    return true;
+  } catch (error) {
+    if (error.code !== 'EPERM') throw error;
+    t.skip('symbolic links are not permitted here');
+    return false;
+  }
+}
+
+test('a baseline that knows every finding does not hide an incomplete scan', async (t) => {
+  const root = await known(t);
+  await mkdir(path.join(root, '.github/workflows'), { recursive: true });
+  await write(root, '.github/workflows/a.yml', UNREAD);
+  const text = await cli(root, '--baseline', 'baseline.json');
+  assert.equal(text.code, EXIT_CODES.incomplete);
+  assert.match(text.stdout, /1 known, 0 new/);
+  assert.match(text.stdout, /INCOMPLETE SCAN/);
+  for (const format of ['--json', '--sarif']) {
+    const result = await cli(root, '--baseline', 'baseline.json', format);
+    assert.equal(result.code, EXIT_CODES.incomplete);
+    assert.match(result.stderr, /scan incomplete/);
+  }
+  const checked = await action(root, { BASELINE: 'baseline.json' });
+  assert.equal(checked.code, EXIT_CODES.incomplete);
+  assert.match(checked.summary, /This is not a pass/);
+});
+
+test('a baseline from an incomplete scan says so and does not exit zero', async (t) => {
+  const root = await makeTree(t, { ...TREE, '.sentinelrc.json': LIMIT, '.github/workflows/a.yml': UNREAD });
+  for (const extra of [[], ['--quiet'], ['--json']]) {
+    const result = await cli(root, '--write-baseline', 'baseline.json', ...extra);
+    assert.equal(result.code, EXIT_CODES.incomplete);
+    assert.match(result.stderr, /baseline comes from an incomplete scan/);
+  }
+  assert.equal(JSON.parse(await readFile(path.join(root, 'baseline.json'), 'utf8')).entries.length, 1);
+  assert.equal((await cli(root, '--write-baseline', 'baseline.json', '--fail-on', 'off')).code, EXIT_CODES.ok);
+});
+
+test('findings over the limit of a rule are not taken as known', async (t) => {
+  const pod = 'securityContext: {privileged: true}\n';
+  const pods = (count) => Array.from({ length: count }, () => pod).join('---\n');
+  const root = await known(t, { ...TREE, 'k8s/a.yaml': pods(100) });
+  await write(root, 'k8s/a.yaml', pods(101));
+  const result = await cli(root, '--baseline', 'baseline.json');
+  assert.equal(result.code, EXIT_CODES.incomplete);
+  assert.match(result.stdout, /finding-limit: k8s\/a\.yaml/);
+});
+
+test('every rule with a limit on findings reports it', async (t) => {
+  const many = (count, line) => Array.from({ length: count }, (_, index) => line(index)).join('');
+  const files = {
+    'k8s/a.yaml': (count) => many(count, () => '---\nkind: Pod\nspec: {hostPID: true}\n'),
+    '.circleci/config.yml': (count) => `orbs:\n${many(count, (index) => `  a${index}: b/c@1\n`)}`,
+    'package.json': (count) => `{"dependencies": {${many(count, (index) => `"a${index}": "git://x.test/a", `)}"z": "1.0.0"}}`,
+    '.npmrc': (count) => 'strict-ssl=false\n'.repeat(count),
+  };
+  for (const [name, text] of Object.entries(files)) {
+    assert.deepEqual((await scan({ root: await makeTree(t, { [name]: text(100) }) })).incomplete, [], name);
+    const over = await scan({ root: await makeTree(t, { [name]: text(101) }) });
+    assert.deepEqual(over.incomplete.map((entry) => entry.code), ['finding-limit'], name);
+  }
+});
+
+test('text in a baseline cannot write a command into a log', async (t) => {
+  const root = await makeTree(t, TREE);
+  const entry = (file, index) => ({ fingerprint: String(index).padStart(32, '0'), ruleId: 'repo/dangerous-eval', file, count: 1 });
+  const files = ['::error::pwned', ' ::error::pwned', '##[error]pwned', 'a\n::error::pwned', '\u001b[2Jx', '[a](https://evil.test)'];
+  await write(root, 'baseline.json', JSON.stringify({ version: 1, entries: files.map(entry) }));
+  for (const extra of [[], ['--json'], ['--sarif']]) {
+    const { stdout, stderr } = await cli(root, '--baseline', 'baseline.json', ...extra);
+    for (const line of `${stdout}${stderr}`.split('\n')) assert.equal(/^\s*::|##\[|\u001b/.test(line), false, line);
+  }
+  const { log, summary } = await action(root, { BASELINE: 'baseline.json', FORMAT: 'text' });
+  for (const line of log.split('\n')) assert.equal(/^\s*::|##\[|\u001b/.test(line), false, line);
+  assert.equal(/\]\(|https:\/\//.test(summary), false);
+});
+
+test('a baseline with thousands of stale entries does not flood the report', async (t) => {
+  const root = await makeTree(t, TREE);
+  const entries = Array.from({ length: 5000 }, (_, index) => ({ fingerprint: String(index).padStart(32, '0'), ruleId: 'a/b', file: `f${index}`, count: 1 }));
+  await write(root, 'baseline.json', JSON.stringify({ version: 1, entries }));
+  const { stdout } = await cli(root, '--baseline', 'baseline.json');
+  assert.ok(stdout.split('\n').length < 200);
+  assert.match(stdout, /4900 more/);
+  assert.equal(JSON.parse((await cli(root, '--baseline', 'baseline.json', '--json')).stdout).baseline.stale.length, 5000);
+});
+
+test('names that no scan writes are refused', async (t) => {
+  const root = await makeTree(t, TREE);
+  const base = { fingerprint: '0'.repeat(32), ruleId: 'repo/dangerous-eval', file: 'a', count: 1 };
+  for (const change of [{ ruleId: 'not a rule' }, { ruleId: `a/${'b'.repeat(5000)}` }, { file: 'x'.repeat(100_000) }]) {
+    await write(root, 'baseline.json', JSON.stringify({ version: 1, entries: [{ ...base, ...change }] }));
+    assert.equal((await cli(root, '--baseline', 'baseline.json')).code, EXIT_CODES.usage);
+  }
+  await write(root, 'baseline.json', '['.repeat(1_000_000));
+  const deep = await cli(root, '--baseline', 'baseline.json');
+  assert.equal(deep.code, EXIT_CODES.usage);
+  assert.match(deep.stderr, /not valid JSON/);
+});
+
+test('a link in the repository cannot send a written file out of it', async (t) => {
+  const outside = await makeTree(t, { 'keep.txt': 'keep\n' });
+  const root = await makeTree(t, TREE);
+  if (!(await link(t, path.join(outside, 'keep.txt'), path.join(root, 'file.json')))) return;
+  await link(t, path.join(outside, 'new.json'), path.join(root, 'dangling.json'));
+  await link(t, outside, path.join(root, 'folder'));
+  for (const name of ['file.json', 'dangling.json', 'folder/new.json']) {
+    for (const flag of ['--write-baseline', '--output']) {
+      const result = await cli(root, flag, name);
+      assert.equal(result.code, EXIT_CODES.usage, `${flag} ${name}`);
+      assert.match(result.stderr, /link/);
+    }
+  }
+  assert.equal(await readFile(path.join(outside, 'keep.txt'), 'utf8'), 'keep\n');
+  await assert.rejects(stat(path.join(outside, 'new.json')));
+  // The caller's own paths and links that stay inside are fine.
+  await link(t, 'real.json', path.join(root, 'inner.json'));
+  assert.equal((await cli(root, '--write-baseline', 'inner.json')).code, EXIT_CODES.ok);
+  assert.equal((await cli(root, '--write-baseline', path.join(outside, 'new.json'))).code, EXIT_CODES.ok);
+});
+
+test('stale entries of an incomplete scan are not called removable', async (t) => {
+  const root = await known(t);
+  await write(root, '.sentinelrc.json', '{"maxFiles": 1}\n');
+  const { code, stdout } = await cli(root, '--baseline', 'baseline.json');
+  assert.equal(code, EXIT_CODES.incomplete);
+  assert.match(stdout, /Baseline entries that were not found/);
+  assert.equal(stdout.includes('remove them'), false);
+});
+
+test('a finding in another file, of another rule or with another message is always new', () => {
+  const finding = { ruleId: 'a/b', file: 'x', message: 'm', severity: 'error' };
+  const entries = new Map(JSON.parse(formatBaseline([finding])).entries.map((entry) => [entry.fingerprint, entry]));
+  for (const change of [{ file: 'y' }, { ruleId: 'a/c' }, { message: 'n' }, { file: 'x\u0000m', message: '' }]) {
+    assert.equal(applyBaseline({ findings: [{ ...finding, ...change }] }, entries).findings[0].baselineState, 'new');
+  }
+});

@@ -30,6 +30,7 @@ const INCOMPLETE_CODES = new Set([
   'json-depth-limit',
   'yaml-work-limit',
   'call-scan-work-limit',
+  'finding-limit',
 ]);
 const MAX_RELATED_EVIDENCE_PER_FINDING = 64;
 const MAX_RELATED_EVIDENCE_PER_SCAN = 512;

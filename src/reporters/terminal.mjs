@@ -38,6 +38,8 @@ function paint(enabled, code, text) {
  */
 const clean = singleLine;
 
+const MAX_STALE_SHOWN = 100;
+
 /** A path at the start of a line must not read as a "::command::" of a runner. */
 function cleanPath(filePath) {
   const text = clean(filePath);
@@ -131,12 +133,19 @@ export function formatTerminal(result, options = {}) {
   const stale = result.baseline?.stale ?? [];
   if (!quiet && stale.length > 0) {
     out.push('');
-    out.push('Stale baseline entries (remove them or write the baseline again):');
-    for (const entry of stale) {
+    // A part that was not checked can still hold the finding.
+    const partial = (result.incomplete ?? []).length > 0;
+    out.push(
+      partial
+        ? 'Baseline entries that were not found, maybe because the scan is incomplete:'
+        : 'Stale baseline entries (remove them or write the baseline again):',
+    );
+    for (const entry of stale.slice(0, MAX_STALE_SHOWN)) {
       out.push(
-        `  ${clean(entry.file ?? '(repository)')}  ${clean(entry.ruleId)}  ${entry.fingerprint}  ${entry.count} recorded, ${entry.matched} found`,
+        `  ${cleanPath(entry.file ?? '(repository)')}  ${clean(entry.ruleId)}  ${entry.fingerprint}  ${entry.count} recorded, ${entry.matched} found`,
       );
     }
+    if (stale.length > MAX_STALE_SHOWN) out.push(`  ... ${stale.length - MAX_STALE_SHOWN} more`);
   }
 
   if (out.length > 0) out.push('');

@@ -13,7 +13,7 @@ import {
   parseJsonDocument,
   stringValue,
 } from '../json-pos.mjs';
-import { safeEvidenceLabel } from './helpers.mjs';
+import { reportFindingLimit, safeEvidenceLabel } from './helpers.mjs';
 
 const DOCS = 'docs/rules.md#';
 const LIFECYCLE_SCRIPTS = new Set(['preinstall', 'install', 'postinstall']);
@@ -161,10 +161,13 @@ export const gitUrlDependencyRule = defineRule({
       if (sectionEntry === null || sectionEntry.value.type !== 'object') continue;
 
       for (const entry of getEntries(sectionEntry.value)) {
-        if (findings.length >= MAX_FINDINGS_PER_FILE) return findings;
         const spec = stringValue(entry.value);
         const sourceKind = classifyUnpinnedSource(spec);
         if (sourceKind === null) continue;
+        if (findings.length >= MAX_FINDINGS_PER_FILE) {
+          reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+          return findings;
+        }
 
         const depName = safeEvidenceLabel(entry.key, 64);
         findings.push({
@@ -222,7 +225,8 @@ export const npmrcStrictSslOffRule = defineRule({
       });
     });
     for (let index = 0; index < lines.length; index += 1) {
-      if (findings.length >= MAX_FINDINGS_PER_FILE) break;
+      // One over the limit is enough to know that there are more.
+      if (findings.length > MAX_FINDINGS_PER_FILE) break;
       const match = NPMRC_ENTRY_RE.exec(lines[index].text);
       if (match === null) continue;
       const key = match[2].replace(/^(["'])(.*)\1$/, '$2');
@@ -244,7 +248,8 @@ export const npmrcStrictSslOffRule = defineRule({
         });
       }
     }
-    return findings;
+    if (findings.length > MAX_FINDINGS_PER_FILE) reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+    return findings.slice(0, MAX_FINDINGS_PER_FILE);
   },
 });
 

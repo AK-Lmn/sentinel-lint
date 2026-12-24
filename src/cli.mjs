@@ -286,9 +286,36 @@ async function isSameFile(left, right) {
   return left === right || (await real(left)) === (await real(right));
 }
 
+/** Where a write to `file` ends up. Links are followed, also one to a file that does not exist yet. */
+async function writeTarget(file, hops = 0) {
+  const folder = path.dirname(file);
+  if (folder === file) return file;
+  const parent = await fs.realpath(folder).catch(() => (hops > 40 ? folder : writeTarget(folder, hops + 1)));
+  const located = path.join(parent, path.basename(file));
+  const target = hops > 40 ? null : await fs.readlink(located).catch(() => null);
+  return target === null ? located : writeTarget(path.resolve(parent, target), hops + 1);
+}
+
 /**
- * Findings come first, except those that a baseline knows. Without one, a scan that could not check everything is
- * not a pass, unless the caller asked never to fail.
+ * The scanned folder can hold links that somebody else made. One of them must
+ * not send a report or a baseline to a file outside of that folder.
+ */
+async function assertWritesInside(file, name, folders) {
+  if (file === null) return;
+  const target = await writeTarget(file);
+  for (const folder of folders) {
+    const real = await fs.realpath(folder).catch(() => folder);
+    const inside = (root, item) => !/^\.\.(?:[\\/]|$)/.test(path.relative(root, item)) && !path.isAbsolute(path.relative(root, item));
+    if (inside(folder, file) && !inside(real, target)) {
+      throw new UsageError(`${name} goes through a link that leaves ${folder}. Give the path of the real file instead`);
+    }
+  }
+}
+
+/**
+ * Findings come first, except those that a baseline knows. Without one, a scan
+ * that could not check everything is not a pass, unless the caller asked never
+ * to fail.
  */
 export function exitCodeFor(result, threshold) {
   if (result.findings.some((finding) => finding.baselineState !== 'unchanged' && meetsThreshold(finding.severity, threshold))) return EXIT_CODES.findings;
@@ -360,6 +387,9 @@ async function commandScan(options, io) {
   if (reportPath !== null && (await isSameFile(reportPath, baselinePath ?? writeBaselinePath))) {
     throw new UsageError('--output and the baseline must be different files');
   }
+  const scanFolder = stat.isDirectory() ? target : path.dirname(target);
+  await assertWritesInside(writeBaselinePath, options.writeBaseline, [scanFolder, io.cwd]);
+  await assertWritesInside(reportPath, options.output, [scanFolder, io.cwd]);
   // Read the baseline before scanning so that a broken one fails fast.
   const baseline = baselinePath === null ? null : await loadBaseline(baselinePath, options.baseline);
 
