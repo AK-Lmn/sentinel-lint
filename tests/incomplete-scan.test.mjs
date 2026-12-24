@@ -307,7 +307,7 @@ const LIMITED = {
 };
 const RULE_IDS = loadBuiltinRules().map((rule) => rule.id);
 const WORKFLOW_RULES = /^(?:actions|chain)\//;
-const COMPOSE_RULES = /^container\/(?:privileged-mode|host-network|docker-socket-mount|compose-cap-add-dangerous)$/;
+const COMPOSE_RULES = /^container\/(?:privileged-mode|host-network|docker-socket-mount|compose-cap-add-dangerous|compose-pid-ipc-host)$/;
 const READ_BY = {
   workflow: WORKFLOW_RULES,
   'workflow that is too large': WORKFLOW_RULES,

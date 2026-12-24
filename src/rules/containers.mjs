@@ -762,7 +762,7 @@ function composeServices(yaml) {
 }
 
 /**
- * Memoized resolver returning the value nodes that `name` really has in a mapping:
+ * Memoized resolver returning the entries that `name` really has in a mapping:
  * its own, or else those of the first merged mapping that has one. Walks each
  * mapping at most once per file.
  */
@@ -802,7 +802,7 @@ function createServiceKeyResolver(name) {
       if (frame.targets === null) {
         const own = mapEntries(frame.map, name);
         if (own.length > 0) {
-          cache.set(frame.map, own.map((entry) => entry.value));
+          cache.set(frame.map, own);
           active.delete(frame.map);
           stack.pop();
           continue;
@@ -858,8 +858,8 @@ const composeCapAddDangerous = defineRule({
     const seenItems = new Set();
 
     for (const service of composeServices(yaml)) {
-      for (const rawList of resolveCapAdd(service)) {
-        const list = resolveNode(rawList);
+      for (const entry of resolveCapAdd(service)) {
+        const list = resolveNode(entry.value);
         if (list === null || list.kind !== 'seq' || seenLists.has(list)) continue;
         seenLists.add(list);
         for (const item of list.items) {
@@ -885,6 +885,43 @@ const composeCapAddDangerous = defineRule({
   },
 });
 
+/** Compose settings that share a namespace of the host when their value is `host`. */
+const HOST_NAMESPACES = [
+  ['pid', 'This Compose service sets pid: host, sharing the host process namespace. Remove it to preserve container process isolation.'],
+  ['ipc', 'This Compose service sets ipc: host, sharing the host IPC namespace. Remove it or use ipc: shareable instead.'],
+];
+
+const composePidIpcHost = defineRule({
+  id: 'container/compose-pid-ipc-host',
+  title: 'Compose service shares the host PID or IPC namespace',
+  category: 'container',
+  severity: 'error',
+  cwe: 'CWE-250',
+  owasp: [OWASP_MISCONFIGURATION],
+  docsUrl: DOCS + 'containercompose-pid-ipc-host',
+  rationale:
+    'pid: host and ipc: host share the host process or inter-process communication namespace with the container. A compromised service can inspect host processes or attach to host shared memory across container boundaries.',
+  fix: 'Remove pid: host and ipc: host so Docker isolates each container namespace. Use a service-scoped or shareable namespace only when explicitly required.',
+  match: isComposeFile,
+  check(ctx) {
+    const yaml = readYamlFile(ctx);
+    const services = composeServices(yaml);
+    const found = new Map();
+    for (const [key, message] of HOST_NAMESPACES) {
+      const resolve = createServiceKeyResolver(key);
+      for (const service of services) {
+        for (const entry of resolve(service)) {
+          const value = composeValue(entry.value);
+          if (value.length < 10 && value.toLowerCase() === 'host') found.set(entry, message);
+        }
+      }
+    }
+    return [...found]
+      .sort(([a], [b]) => a.key.start - b.key.start)
+      .map(([entry, message]) => ({ ...yaml.position(entry.key.start), message }));
+  },
+});
+
 export const containerRules = Object.freeze([
   missingNonRootUser,
   explicitRootUser,
@@ -894,4 +931,5 @@ export const containerRules = Object.freeze([
   hostNetwork,
   dockerSocketMount,
   composeCapAddDangerous,
+  composePidIpcHost,
 ]);

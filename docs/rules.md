@@ -567,6 +567,21 @@ Unused `x-` extension blocks, comments and keys named `cap_add` nested under
 a merged `<<` key. Shared anchors are reported once, and findings are capped at
 100 per file.
 
+## container/compose-pid-ipc-host
+
+- Severity: error
+- CWE: CWE-250
+- OWASP: A05:2021-Security Misconfiguration
+- Files: Compose YAML files
+
+Flags `pid: host` and `ipc: host` in Compose services, including quoted values,
+YAML aliases, `<<` merge keys and defaults such as `${IPC_MODE:-host}`. A
+service's own `pid` or `ipc` replaces a merged one, and keys with these names
+under `environment` or other settings stay clean. Sharing the host PID or
+IPC namespace removes process or shared-memory isolation between the container
+and the host. Remove both settings or scope IPC to `ipc: shareable` or a named
+service instead.
+
 ## k8s/privileged-container
 
 - Severity: critical
