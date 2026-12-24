@@ -534,7 +534,7 @@ export const hostPathVolumeRule = defineRule({
   },
 });
 
-const DANGEROUS_CAPABILITIES = new Set([
+export const DANGEROUS_CAPABILITIES = new Set([
   'ALL', 'SYS_ADMIN', 'NET_ADMIN', 'SYS_PTRACE', 'SYS_MODULE', 'DAC_OVERRIDE',
 ]);
 

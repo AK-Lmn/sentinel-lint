@@ -11,10 +11,12 @@ import {
   imageRepositoryMatchesPrefix,
   parseImageReference,
 } from '../image-ref.mjs';
+import { reportFindingLimit } from './helpers.mjs';
+import { DANGEROUS_CAPABILITIES } from './kubernetes.mjs';
 import { maskShellQuotes, remoteShellMatches } from './remote-shell.mjs';
 import { unclearRemoteShell } from './shell-safety.mjs';
 import { YAML_TRUE_WORDS, readYamlFile } from './yaml-file.mjs';
-import { firstAtLeast, lowerText, readYaml, resolveNode, scalarNode, scalarOffset, visitEntries } from './yaml-reader.mjs';
+import { firstAtLeast, lowerText, mapEntries, readYaml, resolveNode, scalarNode, scalarOffset, visitEntries } from './yaml-reader.mjs';
 
 const DOCS = 'docs/rules.md#';
 const OWASP_MISCONFIGURATION = 'A05:2021-Security Misconfiguration';
@@ -746,6 +748,137 @@ const dockerSocketMount = defineRule({
   },
 });
 
+const MAX_CAP_ADD_FINDINGS = 100;
+
+/**
+ * Memoized resolver returning each mapping's effective `cap_add` value nodes
+ * in YAML merge precedence order, walking each mapping at most once per file.
+ */
+function createCapAddResolver() {
+  const cache = new Map();
+  const active = new Set();
+
+  function mergeTargets(map) {
+    const targets = [];
+    const seen = new Set();
+    const push = (node) => {
+      const target = resolveNode(node);
+      if (target === null || target.kind !== 'map' || seen.has(target)) return;
+      seen.add(target);
+      targets.push(target);
+    };
+    for (const merge of mapEntries(map, '<<')) {
+      const value = resolveNode(merge.value);
+      if (value === null) continue;
+      if (value.kind === 'map') push(value);
+      else if (value.kind === 'seq') {
+        for (const item of value.items) push(item);
+      }
+    }
+    return targets;
+  }
+
+  return function resolve(node) {
+    const root = resolveNode(node);
+    if (root === null || root.kind !== 'map') return [];
+    if (cache.has(root)) return cache.get(root);
+
+    const stack = [{ map: root, targets: null, next: 0 }];
+    active.add(root);
+    while (stack.length > 0) {
+      const frame = stack[stack.length - 1];
+      if (frame.targets === null) {
+        const own = mapEntries(frame.map, 'cap_add');
+        if (own.length > 0) {
+          cache.set(frame.map, own.map((entry) => entry.value));
+          active.delete(frame.map);
+          stack.pop();
+          continue;
+        }
+        frame.targets = mergeTargets(frame.map);
+      }
+      if (frame.next > 0 && (cache.get(frame.targets[frame.next - 1])?.length ?? 0) > 0) {
+        frame.next = frame.targets.length;
+      }
+      while (frame.next < frame.targets.length) {
+        const child = frame.targets[frame.next];
+        frame.next += 1;
+        if (cache.has(child) || active.has(child)) continue;
+        active.add(child);
+        stack.push({ map: child, targets: null, next: 0 });
+        break;
+      }
+      if (stack[stack.length - 1] !== frame) continue;
+
+      let resolved = [];
+      for (const child of frame.targets) {
+        const lists = cache.get(child);
+        if (lists !== undefined && lists.length > 0) {
+          resolved = lists;
+          break;
+        }
+      }
+      cache.set(frame.map, resolved);
+      active.delete(frame.map);
+      stack.pop();
+    }
+    return cache.get(root);
+  };
+}
+
+const composeCapAddDangerous = defineRule({
+  id: 'container/compose-cap-add-dangerous',
+  title: 'Compose service adds a dangerous Linux capability',
+  category: 'container',
+  severity: 'error',
+  cwe: 'CWE-250',
+  owasp: [OWASP_MISCONFIGURATION],
+  docsUrl: DOCS + 'containercompose-cap-add-dangerous',
+  rationale:
+    'Capabilities such as ALL, SYS_ADMIN or SYS_MODULE give a container much of the power of root on the host. A compromised service can use them to modify the kernel or host network, inspect other processes or escape the container.',
+  fix: 'Remove the dangerous capability from cap_add. Use cap_drop: [ALL] and add back only narrow capabilities the service requires, such as NET_BIND_SERVICE.',
+  match: isComposeFile,
+  check(ctx) {
+    const yaml = readYamlFile(ctx);
+    const resolveCapAdd = createCapAddResolver();
+    const findings = [];
+    const seenLists = new Set();
+    const seenItems = new Set();
+
+    for (const doc of yaml.documents) {
+      for (const servicesEntry of mapEntries(doc, 'services')) {
+        const services = resolveNode(servicesEntry.value);
+        if (services === null || services.kind !== 'map') continue;
+        for (const serviceEntry of services.entries) {
+          for (const rawList of resolveCapAdd(serviceEntry.value)) {
+            const list = resolveNode(rawList);
+            if (list === null || list.kind !== 'seq' || seenLists.has(list)) continue;
+            seenLists.add(list);
+            for (const item of list.items) {
+              const scalar = scalarNode(item);
+              if (scalar === null || seenItems.has(scalar)) continue;
+              const name = composeValue(scalar).toUpperCase().replace(/^CAP_/, '');
+              if (!DANGEROUS_CAPABILITIES.has(name)) continue;
+              seenItems.add(scalar);
+              if (findings.length >= MAX_CAP_ADD_FINDINGS) {
+                reportFindingLimit(ctx, MAX_CAP_ADD_FINDINGS);
+                return findings;
+              }
+              const offset = scalarOffset(scalar, Math.max(0, scalar.value.search(/\S/)));
+              findings.push({
+                ...yaml.position(offset),
+                message: `This Compose service adds the ${name} capability via cap_add. Remove it and grant only the narrow capabilities the workload needs.`,
+              });
+            }
+          }
+        }
+      }
+    }
+
+    return findings;
+  },
+});
+
 export const containerRules = Object.freeze([
   missingNonRootUser,
   explicitRootUser,
@@ -754,4 +887,5 @@ export const containerRules = Object.freeze([
   privilegedMode,
   hostNetwork,
   dockerSocketMount,
+  composeCapAddDangerous,
 ]);
