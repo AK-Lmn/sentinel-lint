@@ -80,6 +80,8 @@ const TITLE_LINES = ['$T', '$T', 'a $T', '${T}', '${T:-x}', '"$T"', '$(echo "$T"
 const MIDDLE = [
   'echo a', ':', 'n=1; echo "$n"', "echo 'a b'", '# it is a note', 'b="$(NOTE)"', 'b="$(NOTE)"', 'b=$(NOTE)', 'gh pr create --body "$(NOTE)"', 'echo "v=$(NOTE)"', 'b="Title: $(NOTE)"', 'b="${NONE:-$(NOTE)}"',
   'b="$(echo "$(NOTE)")"', 'if true; then b="$(NOTE)"; fi', 'NOTE', 'b="`cat <<\\EOF\nIt\'s\nEOF\n`"', 'b=`cat <<\\EOF\na )\nEOF\n`', 'g() { NOTE\n}', '{ NOTE\n} | cat', '(NOTE)',
+  // Digit tests that guard nothing, one that does, and stores that x does not see.
+  '[[ $x =~ ^[0-9]+$ ]]', '[[ $x =~ ^[0-9]+$ ]] || true', 'false && [[ $x =~ ^[0-9]+$ ]]', 'if [[ ! $x =~ ^[0-9]+$ ]]; then :; fi', '( [[ $x =~ ^[0-9]+$ ]] || exit 1 )', '[[ $x =~ ^[0-9]+$ ]] || exit 1', '( printf -v x a )', ': "${x:=a}"', 'set -- a b; shift',
 ];
 
 function randomFrom(seed) {

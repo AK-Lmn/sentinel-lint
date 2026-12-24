@@ -1123,6 +1123,11 @@ function matchesNumber(words) {
   return depth === 0;
 }
 
+/** True for $NAME and ${NAME}, not for a piece of the value or an element of an array. */
+function isWholeValue(part) {
+  return part.name !== undefined && part.end - part.start === part.name.length + (part.braced === true ? 3 : 1);
+}
+
 /**
  * The names that a `[[ ]]` with nothing around it but `if`, `elif` and `!`
  * finds to be a number, when it is true and when it is false.
@@ -1150,8 +1155,7 @@ function numberTest(words) {
     const inverted = unquotedStaticWordText(term[0]) === '!';
     const [subject, operator, ...pattern] = inverted ? term.slice(1) : term;
     const part = subject?.parts[0];
-    // Only $NAME and ${NAME}, not a piece of the value.
-    if (part?.name === undefined || subject.parts.length !== 1 || part.end - part.start !== part.name.length + (part.braced === true ? 3 : 1)) continue;
+    if (subject?.parts.length !== 1 || !isWholeValue(part)) continue;
     if (staticWordText(operator) !== '=~' || !matchesNumber(pattern)) continue;
     // Each part of a && b holds when it is true, and no part of a || b when it is false.
     if (inverted ? !joins.has('&&') : !joins.has('||')) found[inverted === negated ? 'whenTrue' : 'whenFalse'].push(part.name);
@@ -1160,7 +1164,7 @@ function numberTest(words) {
 }
 
 const NAME_WRITERS = new Set(['declare', 'export', 'getopts', 'local', 'mapfile', 'read', 'readarray', 'readonly', 'trap', 'typeset', 'unset', 'wait']);
-const CODE_WRITERS = new Set(['.', 'alias', 'builtin', 'coproc', 'enable', 'eval', 'source']);
+const CODE_WRITERS = new Set(['.', 'builtin', 'coproc', 'eval', 'source']);
 
 /**
  * Where the commands of a script can write a name. `count` leaves out
@@ -1184,6 +1188,12 @@ function collectWrites(commands) {
     const words = command.filter((item) => item.type === 'word').map((item) => item.word);
     for (const item of command) for (const part of item.word?.parts ?? []) if (part.assigns === true) add(part.name, 0);
     const { candidates, prefixEnd, assignmentOnly } = command.classification;
+    // The body of this function is not known as one, or an alias changes what commands do.
+    const operators = command.operatorsBehind.filter((operator) => operator !== 'newline');
+    const defines = (!assignmentOnly && operators.length === 2 && operators[0] === '(' && operators[1] === ')') || unquotedStaticWordText(words[0]) === 'function';
+    if ((defines && !command.inFunctionBody && commands[index + 1]?.inFunctionBody !== true) || candidates.some(({ commandName }) => commandName === 'alias' || commandName === 'enable')) {
+      unknown.later = true;
+    }
     if (/^(?:for|select)$/.test(unquotedStaticWordText(words[prefixEnd - 1]) ?? '')) {
       add(staticWordText(words[prefixEnd]) ?? '');
       add('REPLY');
@@ -1306,10 +1316,11 @@ function numberGuards(commands, writes) {
     if (!steps.has(index)) steps.set(index, []);
     steps.get(index).push({ name, change });
   };
-  const guard = (names, from, to) => {
-    if (from >= to || isWritten(writes.unknown, from, to)) return;
+  // The commands since the test can write the name as well.
+  const guard = (names, since, from, to) => {
+    if (names.length === 0 || from >= to || isWritten(writes.unknown, since, to)) return;
     for (const name of new Set(names)) {
-      if (isWritten(writes.names.get(name), from, to)) continue;
+      if (isWritten(writes.names.get(name), since, to)) continue;
       addStep(from, name, 1);
       addStep(to, name, -1);
     }
@@ -1369,7 +1380,7 @@ function numberGuards(commands, writes) {
     const group = blocks[lastAlike].statement;
     const behindAlike = group?.kind === '{' && group.opened === lastAlike && group.closed !== -1 ? group.closed : lastAlike + 1;
     for (let index = first; index < lastAlike; index += 1) {
-      guard(joins[0] === '&&' ? tests[index].whenTrue : tests[index].whenFalse, index + 1, behindAlike);
+      guard(joins[0] === '&&' ? tests[index].whenTrue : tests[index].whenFalse, index + 1, index + 1, behindAlike);
     }
     const whole = (from, to, value) => {
       const operators = new Set(joins.slice(from - first, to - first));
@@ -1380,7 +1391,7 @@ function numberGuards(commands, writes) {
       const names = whole(first, last - 1, joins.at(-1) === '||');
       const after = names.length > 0 ? behindExit(last) : -1;
       // `exit` ends a block, so the first command says which one the list is in.
-      if (after !== -1) guard(names, after, blocks[first].end);
+      if (after !== -1) guard(names, first, after, blocks[first].end);
     }
     const condition = blocks[first];
     const { statement } = condition;
@@ -1390,12 +1401,12 @@ function numberGuards(commands, writes) {
     if (chosen?.word !== 'then' || statement.closed === -1) continue;
     const whenTrue = whole(first, last, true);
     const whenFalse = whole(first, last, false);
-    guard(whenTrue, chosen.start, chosen.end);
-    guard(whenFalse, chosen.end, statement.closed);
+    guard(whenTrue, first, chosen.start, chosen.end);
+    guard(whenFalse, first, chosen.end, statement.closed);
     if (condition.place !== 0 || !isPlain(commands[statement.closed]) || endOfList(statement.closed) === -1 || !startsList(statement.opened)) continue;
     const from = statement.closed + 1;
-    if (whenFalse.length > 0 && blockLeaves(chosen)) guard(whenFalse, from, statement.outer.end);
-    if (whenTrue.length > 0 && other?.word === 'else' && blockLeaves(other)) guard(whenTrue, from, statement.outer.end);
+    if (whenFalse.length > 0 && blockLeaves(chosen)) guard(whenFalse, first, from, statement.outer.end);
+    if (whenTrue.length > 0 && other?.word === 'else' && blockLeaves(other)) guard(whenTrue, first, from, statement.outer.end);
   }
   return steps;
 }
@@ -1405,7 +1416,7 @@ function isNumberWord(word, state) {
   return word.parts.every((part) => {
     if (part.name === undefined) return part.kind === 'literal';
     const provenance = state.get(part.name);
-    return part.assigns !== true && (provenance === undefined || provenance.number === true);
+    return part.assigns !== true && (provenance === undefined || (provenance.number === true && isWholeValue(part)));
   });
 }
 
@@ -2478,7 +2489,7 @@ function analyzeArithmetic(tokens, state, events, context) {
   };
   const use = (part) => {
     const provenance = state.get(part.name);
-    if (provenance === undefined || provenance.weak === true || provenance.number === true) return;
+    if (provenance === undefined || provenance.weak === true || (provenance.number === true && (part.kind === undefined || isWholeValue(part)))) return;
     if (part.kind !== undefined || provenance.derived !== true) addEvent(events, part, provenance, 'test-expansion', null);
   };
   for (const token of tokens) {
