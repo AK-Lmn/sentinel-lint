@@ -133,13 +133,15 @@ or could change what the script does:
   pattern, an array, backticks, `${...}`, `$'...'` or a shell comment
 - the command can run its input as code, such as `eval`, `bash -c`, `python -c`,
   `ssh`, `sed`, `awk` or `find`, or the script does that later with a copy
-- the value is piped or passed into a function of the script
+- the value is piped or passed into a function of the script, or the script uses
+  what one of its functions prints, as in `$(name)`
 - the value is written to `GITHUB_ENV`, `GITHUB_PATH` or a script file
 - the value is written to any other file, and the script also runs or reads
   files. Only a few commands such as `echo`, `mkdir` and `test` are known not to,
   and the order of the commands is not considered. Writing to `GITHUB_OUTPUT`,
   `GITHUB_STEP_SUMMARY` or `/dev/null` does not count
-- the script uses `alias`, `coproc` or `>(...)`. Then nothing in it is changed
+- the script uses `alias`, `coproc`, `>(...)`, `$_` or an integer variable such
+  as `declare -i n`. Then nothing in it is changed
 - the heredoc has a quoted delimiter, so a variable would not be expanded there
 - the value has no quotes and is not a git branch name such as `github.head_ref`.
   Quoting a title or another free text would change how the shell reads it

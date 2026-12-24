@@ -684,6 +684,66 @@ test('a script with output process substitution, an alias or coproc is skipped w
   ]);
 });
 
+test('what a function of the script prints is not followed', async (t) => {
+  const print = `printf '%s\\n' "${V}"`;
+  await assertSkipped(t, [
+    `f() { ${print}; }\neval "$(f)"`,
+    `f() { ${print}; }\nU=$(f)\neval "$U"`,
+    `f() { ${print}; }\n. <(f)`,
+    `main() { eval "$(f)"; }\nf() { ${print}; }\nmain`,
+    `main() { f | sh; }\nf() { ${print}; }\nmain`,
+    `main() { f > a; sh a; }\nf() { ${print}; }\nmain`,
+  ], /output of one of its functions|as code|written to a file/);
+  await assertFixed(t, [`log() { echo "$1"; }\nlog hi\necho "${V}"`]);
+});
+
+test('awk and sed are skipped when they run a command or write a file that is used', async (t) => {
+  const print = `printf '%s\\n' "${V}"`;
+  await assertSkipped(t, [
+    `${print} | awk '{print | "sh"}'`,
+    `${print} | awk '{system($0)}'`,
+    `${print} | gawk -f run.awk`,
+    `${print} | sed 's/a/b/e'`,
+    `${print} | sed e`,
+    `${print} | sed -f run.sed`,
+    `${print} | awk '{print > "a"}'\nsh a`,
+    `${print} | sed -n 'w a'\nsh a`,
+    `${print} | sed 's/a/b/w a'\nsh a`,
+    `${print} | split -l 1 - x\nsh xaa`,
+  ], /as code|written to a file/);
+  await assertFixed(t, [
+    `${print} | awk '{print $1}'\nnpm test`,
+    `${print} | sed 's/new/old/'\nnpm test`,
+    `${print} | sed -e 's/[^a-z]/-/g' | tr A-Z a-z`,
+  ]);
+});
+
+test('a value is skipped where bash runs a copy of it in a less visible way', async (t) => {
+  const set = `T="${V}"`;
+  await assertSkipped(t, [
+    `echo "${V}"\neval "$_"`,
+    `: "${V}"\n$_`,
+    `${set}\necho "$T"\nsh -c "\${_}"`,
+    `${set}\ndeclare -i n="$T"`,
+    `${set}\ndeclare -i n\nn="$T"`,
+    `f() { local -ri n="$1"; }\n${set}\nf "$T"`,
+    `${set}\nx=abc\necho "\${x:T}"`,
+    `${set}\na=(1)\necho "\${a[T]}"`,
+    `${set}\na=(1)\necho "\${a[$T]}"`,
+    `${set}\nPS4="$T"\nset -x`,
+    `for PS4 in "${V}"; do set -x; :; done`,
+    `${set}\ne=eval\n$e "$T"`,
+    `${set}\n$(echo sh) -c "$T"`,
+    `echo "${V}" | /bin/s?`,
+    `git config alias.x "!${V}"`,
+  ], /\$_|arithmetic|as code|chooses|not a fixed name|unsafe way/);
+  await assertFixed(t, [
+    `${set}\necho "\${T:-none}" "\${T#a}"`,
+    `${set}\na=(1 2)\necho "\${a[0]}" "\${a[@]:1}"`,
+    `git commit -m "${V}"`,
+  ]);
+});
+
 test('PowerShell keeps a variable that is used for more than printing', async (t) => {
   const shell = '        shell: pwsh\n';
   const set = `$t = "${V}"`;
@@ -750,6 +810,9 @@ test('large scripts with written files and many variables are planned quickly', 
   const inputs = [
     HEAD + `      - run: |\n${many((n) => `          v${n}="${ISSUE}"; echo "$v${n}" > f${n}\n`)}          sh x\n`,
     HEAD + `      - run: |\n${many((n) => `          while read -r a${n}; do\n`)}${many(() => '          done\n')}          echo "${ISSUE}" > f; sh f\n`,
+    HEAD + `      - run: |\n          echo "${ISSUE}" | sed '/${'e'.repeat(300000)}-' > f; sh f\n`,
+    HEAD + `      - run: |\n          echo "${ISSUE}" "${'\\${a[x'.repeat(40000)}"; make\n`,
+    HEAD + `      - run: |\n          echo "${ISSUE}"; echo '${'${a[x'.repeat(60000)}'; make\n`,
     HEAD + `      - shell: pwsh\n        run: |\n${many((n) => `          $v${n} = "${ISSUE}"\n          Write-Host $v${n}\n`)}`,
   ];
   for (const text of inputs) {

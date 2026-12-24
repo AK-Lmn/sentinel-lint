@@ -34,12 +34,14 @@ export const REASONS = Object.freeze({
   list: 'it has no quotes and could hold several arguments, so quoting could change the command',
   builtText: 'the expression builds shell text from its own string literals',
   function: 'it is passed to a function of the script',
+  functionOutput: 'the script uses the output of one of its functions, which may hold the value',
   variableName: 'it chooses the name of a shell variable',
   powershell: 'only a double quoted string that is printed or assigned is changed in PowerShell',
   powershellUse: 'the value may be used as more than printed text',
   fileUse: 'the value is written to a file, and the script also runs or reads files',
   alias: 'the script uses an alias, so a command may not be what it looks like',
   coproc: 'the script uses coproc',
+  lastArgument: 'the script uses $_, which can hold the value of the command before it',
   outputProcess: 'the script uses >(...), which hands output to a command',
   freeText: 'it has no quotes and is free text, so quoting would change how the shell reads it',
 });
@@ -64,7 +66,7 @@ const CODE_COMMANDS = new Set([
 // The same, but common as ordinary argument words, so only as the command.
 const CODE_COMMANDS_AT_START = new Set([
   '.', 'source', 'set', 'trap', 'alias', 'let', 'make', 'gmake', 'find', 'watch', 'script', 'at', 'batch', 'bc', 'dc', 'ed',
-  'ex', 'vi', 'vim', 'unset', 'read', 'mapfile', 'readarray', 'getopts', 'enable', 'bind', 'complete', 'flock',
+  'ex', 'vi', 'vim', 'unset', 'read', 'mapfile', 'readarray', 'getopts', 'enable', 'bind', 'complete', 'flock', 'history', 'fc', 'hash',
 ]);
 // Programs that treat stdin as commands. sed, awk and jq read data from it.
 const STDIN_CODE = new Set([
@@ -72,6 +74,17 @@ const STDIN_CODE = new Set([
   'redis-cli', 'cmd', 'cmd.exe', 'expect', 'm4', 'gdb',
 ]);
 const STDIN_CODE_AT_START = new Set(['.', 'source', 'make', 'gmake', 'at', 'batch', 'bc', 'dc', 'ed', 'ex', 'vi', 'vim']);
+const AWK = /^[gmn]?awk$/;
+const SED = /^g?sed$/;
+// An awk program that runs a command, and a sed script with "e", also as a flag.
+const AWK_RUNS = /system|\||getline|^-f|^--file|^@/;
+const SED_RUNS = /(?:^|[;{}\s0-9$/])e(?:\s|$|[;}])|[^A-Za-z0-9\s][a-df-zA-Z0-9]*e[a-zA-Z0-9]*(?:$|[;}\s])/;
+const SED_FILE = /^-[a-zA-Z]*f|^--file|^(?:-[a-zA-Z]*e|--expression=).+/;
+// The same for writing a file.
+const SED_WRITES = /(?:^|[;{}\s$/|#,])[gipIM0-9]*[wW]\s*\S|[wW]\s+\S|^-[a-zA-Z]*i|^--in-place/;
+const LAST_ARGUMENT = /\$(?:_|\{[!#]?_)(?![A-Za-z0-9_])/;
+// The index in ${a[index]} and the offset and length in ${a:offset:length}.
+const PARAMETER_ARITHMETIC = /\$\{[!#]?[A-Za-z0-9_@*]{1,100}(?:\[([^\]]{0,1000})\]?)?(?::(?![-=?+])([^}]{0,1000}))?/g;
 const CODE_OPTIONS = /^(?:-c|-exec|-execdir|--exec|--eval|--execute|--command|--jq|--template)(?:=|$)/;
 const ARITHMETIC_TESTS = new Set(['-eq', '-ne', '-lt', '-le', '-gt', '-ge']);
 const PATTERN_OPERATORS = new Set(['=', '==', '!=', '=~']);
@@ -630,7 +643,9 @@ function describeCommand(command) {
     if (options > 0) break;
   }
   const name = index < words.length ? baseName(words[index].text) : null;
-  return { index, sure, name, fixed: name !== null && name !== '' && !name.includes(HOLE) };
+  // A pattern such as /bin/s? can name any program.
+  const isPattern = name !== null && name !== '[' && name !== '[[' && /[*?[]/.test(name);
+  return { index, sure, name, fixed: name !== null && name !== '' && !name.includes(HOLE) && !isPattern };
 }
 
 /** Whether an interpreter gets a fixed script file, so later words are data. */
@@ -638,6 +653,12 @@ function runsScriptFile(words, index, target) {
   const script = words[index + 1];
   if (script === undefined || script.text === '' || script.text.includes(HOLE) || script.text.startsWith('-')) return false;
   return target === null || target > index + 1;
+}
+
+/** Whether a program such as awk is in the command with an argument like this. */
+function filterMatches(words, program, argument) {
+  const at = words.findIndex((word) => program.test(baseName(word.text)));
+  return at !== -1 && words.slice(at + 1).some((word) => argument.test(word.text) || word.text.includes(HOLE));
 }
 
 /** Why a command may run one of its words, or its stdin, as code. */
@@ -663,6 +684,11 @@ function codeReason(command, target, stdin) {
   }
   if (stdin && READERS.has(info.name)) return null;
   if ((stdin ? STDIN_CODE_AT_START : CODE_COMMANDS_AT_START).has(info.name)) return REASONS.code;
+  if (stdin && filterMatches(words, AWK, AWK_RUNS)) return REASONS.code;
+  if (stdin && filterMatches(words, SED, SED_FILE)) return REASONS.code;
+  if (stdin && filterMatches(words.filter((word) => !word.text.startsWith('-')), SED, SED_RUNS)) return REASONS.code;
+  // Git runs some of its settings, such as an alias that starts with "!".
+  if (!stdin && info.name === 'git' && /^(?:config|-c)$/.test(words[info.index + 1]?.text ?? '')) return REASONS.code;
   const anywhere = stdin ? STDIN_CODE : CODE_COMMANDS;
   for (let index = info.index; index < words.length; index += 1) {
     const name = baseName(words[index].text);
@@ -726,6 +752,7 @@ function markLoops(reader) {
 
 /** Why no expression of the script can be changed, or null. */
 function wholeScriptReason(reader) {
+  if (LAST_ARGUMENT.test(reader.text)) return REASONS.lastArgument;
   for (const command of reader.commands) {
     const { words } = command;
     const info = describeCommand(command);
@@ -740,6 +767,8 @@ function wholeScriptReason(reader) {
     if (name === 'alias') return REASONS.alias;
     if (name === 'coproc') return REASONS.coproc;
     if (words.some((word) => word.text === 'expand_aliases' || word.text.startsWith('BASH_ALIASES'))) return REASONS.alias;
+    // Bash evaluates everything that is assigned to an integer variable.
+    if (DECLARERS.has(info.name) && words.some((word) => /^-[a-zA-Z]*i/.test(word.text))) return REASONS.arithmetic;
     const runsText = info.name === 'eval' || info.name === 'trap'
       || (info.name !== null && INTERPRETERS.test(info.name) && words.some((word) => /^-[a-z]*c$/.test(word.text)));
     if (runsText) reader.checkHidden(reader.text.slice(command.start, command.end));
@@ -796,6 +825,8 @@ function writesFile(command, reader, reused) {
   const { words } = command;
   const info = describeCommand(command);
   if (info.name === null || PRINTERS.has(info.name)) return false;
+  if (['split', 'csplit'].includes(info.name)) return true;
+  if (filterMatches(words, AWK, />|^-i/) || filterMatches(words, SED, SED_WRITES)) return true;
   // The last program name seen that writes to one of its own arguments.
   let writer = null;
   return words.slice(info.index).some((word) => {
@@ -847,9 +878,9 @@ function collectFileWrites(reader) {
     const info = describeCommand(command);
     if (info.name === 'exec' || (command.words[info.index - 1]?.text === 'exec' && info.name === null)) isEverywhere = true;
     if (command.words.length === 1 && command.words[0].text === 'exec') isEverywhere = true;
-    if (CLOSER_WORDS.has(command.words[0]?.text) || reader.functions.has(command.words[info.index]?.text)) {
-      blockEnd = Math.max(blockEnd, command.start);
-    }
+    // A function can be called above the place that defines it.
+    if (reader.functions.has(command.words[info.index]?.text)) isEverywhere = true;
+    else if (CLOSER_WORDS.has(command.words[0]?.text)) blockEnd = Math.max(blockEnd, command.start);
   }
   const writes = (command) => isEverywhere || command.writes || command.start < blockEnd;
   // "env > file" writes every variable, the new one too.
@@ -970,26 +1001,29 @@ function collectCodeNames(reader) {
     for (const name of identifiers(slice)) names.add(name);
   };
   for (const [start, end] of reader.arithmetic) addAll(text.slice(start, end));
+  for (const [, index = '', offset = ''] of text.matchAll(PARAMETER_ARITHMETIC)) addAll(`${index} ${offset}`);
   // A function that reads "$1" can run it, so then what it is given counts too.
   const calls = [];
   let runsSomething = false;
   for (const command of reader.commands) {
     if (reader.functions.has(command.words[describeCommand(command).index]?.text)) calls.push(command);
     const reason = codeReason(command, null, false);
-    const isCode = reason !== null && reason !== REASONS.dynamicCommand;
+    const isCode = reason !== null;
     if (isCode) {
       command.words.forEach((word, index) => {
         if (!isJqArgument(command.words, index)) addAll(text.slice(word.start, word.end));
       });
     }
+    const info = describeCommand(command);
     const input = stdinReason(command, reader);
-    if (input !== null && input !== REASONS.dynamicCommand) {
+    const runsInput = input !== null && (input !== REASONS.dynamicCommand || (info.name !== null && !info.fixed));
+    if (runsInput) {
       for (const [start, end] of command.heredocs) addAll(text.slice(start, end));
       for (const { operator, word } of command.redirects) {
         if (operator === '<<<') addAll(text.slice(word.start, word.end));
       }
     }
-    runsSomething ||= isCode || (input !== null && input !== REASONS.dynamicCommand);
+    runsSomething ||= isCode || runsInput;
     if (isCode || downstreamReason(command, reader) !== null) {
       addAll(text.slice(command.start, command.end));
       for (const [start, end] of command.heredocs) addAll(text.slice(start, end));
@@ -998,7 +1032,10 @@ function collectCodeNames(reader) {
   if (runsSomething && /\$\{?[0-9@*]/.test(text)) {
     for (const call of calls) addAll(text.slice(call.start, call.end));
   }
-  return withSources(names, collectSources(reader));
+  const sources = collectSources(reader);
+  // The shell reads or runs these by itself.
+  for (const name of sources.keys()) if (SPECIAL_VARIABLE.test(name)) names.add(name);
+  return withSources(names, sources);
 }
 
 /** Variables that "read" and its relatives fill, whatever feeds them. */
@@ -1182,12 +1219,15 @@ export function planPosixScript(text, expressions, wanted) {
   let blockEnd = -1;
   for (const command of reader.commands) {
     const info = describeCommand(command);
-    const isBlock = CLOSER_WORDS.has(command.words[0]?.text) || reader.functions.has(command.words[info.index]?.text);
+    const isCall = reader.functions.has(command.words[info.index]?.text);
+    const isBlock = CLOSER_WORDS.has(command.words[0]?.text) || isCall;
     if (!isBlock || command.start <= blockEnd) continue;
-    const reason = downstreamReason(command, reader);
+    // What $(fn) or <(fn) prints can go anywhere.
+    const reason = downstreamReason(command, reader) ?? (isCall && command.parent !== null ? REASONS.functionOutput : null);
     if (reason === null) continue;
     blockReason = reason;
-    blockEnd = command.start;
+    // A function can be called above the place that defines it.
+    blockEnd = isCall ? text.length : command.start;
   }
 
   for (const site of reader.sites) {
