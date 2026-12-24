@@ -285,3 +285,236 @@ test('k8s/host-network-enabled ignores the keys outside a pod spec', async (t) =
   assert.deepEqual(await hostPositions(t, text), []);
   assert.deepEqual(await hostPositions(t, 'kind: Pod\nspec:\n  hostNetwork: true\n', 'config/pod.yaml'), []);
 });
+
+const ESCALATION_RULE = 'k8s/allow-privilege-escalation';
+
+async function escalationFindings(t, text, file = 'k8s/workload.yaml') {
+  return byRule(await scanTree(t, { [file]: text }), ESCALATION_RULE);
+}
+
+test('k8s/allow-privilege-escalation flags container security contexts in every workload', async (t) => {
+  for (const kind of ['Pod', 'Deployment', 'DaemonSet', 'StatefulSet', 'Job', 'CronJob']) {
+    const keys = kind === 'Pod' ? ['spec'] : kind === 'CronJob'
+      ? ['spec', 'jobTemplate', 'spec', 'template', 'spec'] : ['spec', 'template', 'spec'];
+    for (const container of ['containers', 'initContainers', 'ephemeralContainers']) {
+      const lines = keys.map((key, index) => `${'  '.repeat(index)}${key}:`);
+      const indent = '  '.repeat(keys.length);
+      lines.push(`${indent}${container}:`, `${indent}- name: app`, `${indent}  securityContext:`,
+        `${indent}    allowPrivilegeEscalation: true # temporary`);
+      // Kinds can appear after their spec.
+      const text = [...lines, `kind: ${kind}`, ''].join('\n');
+      const found = await escalationFindings(t, text);
+      assert.equal(found.length, 1, `${kind}/${container}`);
+      assert.equal(found[0].line, lines.length);
+      assert.equal(found[0].column, indent.length + 5);
+      assert.equal(found[0].severity, 'error');
+      assert.equal(found[0].cwe, 'CWE-250');
+      assert.match(found[0].message, /allowPrivilegeEscalation: false/);
+    }
+  }
+});
+
+test('k8s/allow-privilege-escalation reads flow mappings, Helm and List items', async (t) => {
+  const flow = 'spec: {containers: [{name: app, securityContext: {allowPrivilegeEscalation: true}}]}';
+  const found = await escalationFindings(t, `kind: Pod\n${flow}\n`);
+  assert.deepEqual(found.map((f) => [f.line, f.column]), [[2, flow.indexOf('allowPrivilegeEscalation') + 1]]);
+  const sequence = '  containers: [{securityContext: {allowPrivilegeEscalation: true}}, {securityContext: {allowPrivilegeEscalation: true}}]';
+  assert.deepEqual((await escalationFindings(t, `kind: Pod\nspec:\n${sequence}\n`)).map((f) => f.column),
+    [sequence.indexOf('allowPrivilegeEscalation') + 1, sequence.lastIndexOf('allowPrivilegeEscalation') + 1]);
+  const text = [
+    'kind: List', 'items:', '- kind: Pod', '  spec:', '    containers:',
+    '    - securityContext:', '{{- if .Values.debug }}', '        allowPrivilegeEscalation: !!bool true',
+    '{{- end }}', '---', 'kind: ConfigMap', 'spec:', '  containers:',
+    '  - securityContext: {allowPrivilegeEscalation: true}', '',
+  ].join('\n');
+  assert.deepEqual((await escalationFindings(t, text)).map((f) => [f.line, f.column]), [[8, 9]]);
+});
+
+test('k8s/allow-privilege-escalation separates inline List items and quoted keys', async (t) => {
+  const spec = '{containers: [{securityContext: {"allowPrivilegeEscalation": true}}]}';
+  const line = `items: [{kind: Pod, spec: ${spec}}, {kind: ConfigMap, spec: ${spec}}]`;
+  assert.deepEqual((await escalationFindings(t, `kind: List\n${line}\n`)).map((f) => [f.line, f.column]),
+    [[2, line.indexOf('"allowPrivilegeEscalation"') + 1]]);
+  assert.deepEqual(await escalationFindings(t, pod([
+    '      securityContext: {example: "allowPrivilegeEscalation: true", allowPrivilegeEscalation: "true"}',
+  ])), []);
+});
+
+test('k8s/allow-privilege-escalation accepts hardened, missing and string values', async (t) => {
+  for (const value of ['false', '"true"', "'true'", '!!str true', '{{ .Values.escalation }}']) {
+    assert.deepEqual(await escalationFindings(t, pod([
+      '      securityContext:', `        allowPrivilegeEscalation: ${value}`,
+      '        # allowPrivilegeEscalation: true',
+    ])), [], value);
+  }
+  assert.deepEqual(await escalationFindings(t, pod(['      image: app:1.0.0'])), []);
+});
+
+test('k8s/allow-privilege-escalation ignores strings and keys outside container securityContext', async (t) => {
+  const text = pod([
+    '      allowPrivilegeEscalation: true',
+    '      env:', '      - name: EXAMPLE', '        value: "allowPrivilegeEscalation: true"',
+    '      securityContext:', '        example: {allowPrivilegeEscalation: true}',
+    '      args:', '      - |', '        securityContext:', '          allowPrivilegeEscalation: true',
+    '  securityContext:', '    allowPrivilegeEscalation: true',
+    'metadata:', '  annotations:', '    securityContext: {allowPrivilegeEscalation: true}',
+  ]);
+  assert.deepEqual(await escalationFindings(t, text), []);
+  assert.deepEqual(await escalationFindings(t, 'kind: ConfigMap\ndata:\n  example: |\n    kind: Pod\n    spec: {containers: [{securityContext: {allowPrivilegeEscalation: true}}]}\n'), []);
+  assert.deepEqual(await escalationFindings(t, 'kind: Pod\nspec:\n  containers:\n    securityContext:\n      allowPrivilegeEscalation: true\n'), []);
+});
+
+test('k8s/allow-privilege-escalation uses manifest globs and caps findings', async (t) => {
+  const text = pod(['      securityContext: {allowPrivilegeEscalation: true}']);
+  for (const file of ['k8s/a.yml', 'ops/manifests/a.yaml', 'deploy/prod/a.yaml', 'charts/app/templates/a.yaml']) {
+    assert.equal((await escalationFindings(t, text, file)).length, 1, file);
+  }
+  assert.deepEqual(await escalationFindings(t, text, 'config/a.yaml'), []);
+  assert.equal((await escalationFindings(t, Array(105).fill(text).join('---\n'))).length, 100);
+});
+
+const ROOT_RULE = 'k8s/run-as-root-user';
+async function rootFindings(t, text, file = 'k8s/root.yaml') {
+  return byRule(await scanTree(t, { [file]: text }), ROOT_RULE);
+}
+
+test('k8s/run-as-root-user checks every supported workload pod context', async (t) => {
+  for (const [kind, path] of [
+    ['Pod', ['spec']],
+    ...['Deployment', 'DaemonSet', 'StatefulSet', 'Job'].map((kind) => [kind, ['spec', 'template', 'spec']]),
+    ['CronJob', ['spec', 'jobTemplate', 'spec', 'template', 'spec']],
+  ]) {
+    const lines = [`kind: ${kind}`];
+    path.forEach((key, i) => lines.push(`${'  '.repeat(i)}${key}:`));
+    const pad = '  '.repeat(path.length);
+    lines.push(`${pad}securityContext:`, `${pad}  runAsUser: 0`);
+    const findings = await rootFindings(t, lines.join('\n'));
+    assert.equal(findings.length, 1, kind);
+    assert.equal(findings[0].line, lines.length);
+    assert.equal(findings[0].column, pad.length + 3);
+    assert.equal(findings[0].cwe, 'CWE-250');
+    assert.match(findings[0].message, /runAsUser: 0/);
+  }
+});
+
+test('k8s/run-as-root-user checks container, init and ephemeral contexts and flow YAML', async (t) => {
+  for (const name of ['containers', 'initContainers', 'ephemeralContainers']) {
+    const text = `kind: Pod\nspec:\n  ${name}:\n  - name: app\n    securityContext: {runAsNonRoot: false}\n`;
+    const findings = await rootFindings(t, text);
+    assert.deepEqual(findings.map((f) => [f.line, f.column]), [[5, 23]]);
+    assert.match(findings[0].message, /runAsNonRoot: false/);
+    const flow = `kind: Pod\nspec: {${name}: [{securityContext: {runAsUser: 0}}]}\n`;
+    assert.equal((await rootFindings(t, flow)).length, 1);
+    assert.equal((await rootFindings(t, `kind: Pod\nspec:\n  ${name}: [{securityContext: {runAsUser: 0}}]\n`)).length, 1);
+  }
+});
+
+test('k8s/run-as-root-user ignores safe values, comments, strings and wrong scopes', async (t) => {
+  const text = `kind: Pod
+metadata:
+  securityContext: {runAsUser: 0}
+spec:
+  runAsUser: 0
+  securityContext:
+    runAsUser: 1000
+    runAsNonRoot: true
+    nested: {runAsUser: 0}
+  containers:
+  - name: app
+    env: [{name: NOTE, value: 'securityContext: {runAsUser: 0}'}]
+    command: |
+      securityContext:
+        runAsUser: 0
+    securityContext: {runAsUser: "0", runAsNonRoot: "false"}
+  # securityContext: {runAsUser: 0}
+---
+kind: ConfigMap
+spec: {securityContext: {runAsUser: 0}}
+`;
+  assert.deepEqual(await rootFindings(t, text), []);
+  assert.deepEqual(await rootFindings(t, 'kind: Pod\nspec: {securityContext: {runAsUser: 0}}', 'config/pod.yaml'), []);
+});
+
+test('k8s/run-as-root-user preserves explicit pod and container settings across overrides', async (t) => {
+  // An explicit unsafe pod default remains visible even if a container overrides it.
+  const text = `kind: Pod
+spec:
+  securityContext: {runAsUser: 0}
+  containers:
+  - name: safe
+    securityContext: {runAsUser: 1000, runAsNonRoot: true}
+  - name: root
+    securityContext: {runAsUser: 0}
+---
+kind: Pod
+spec:
+  securityContext: {runAsUser: 1000, runAsNonRoot: true}
+  containers:
+  - securityContext: {runAsNonRoot: false}
+`;
+  assert.deepEqual((await rootFindings(t, text)).map((f) => f.line), [3, 8, 14]);
+});
+
+test('k8s/run-as-root-user handles Lists, late kinds, anchors and a bounded result', async (t) => {
+  const text = `kind: List
+items:
+- spec: {securityContext: {runAsUser: &root !!int 0}}
+  kind: Pod
+- kind: ConfigMap
+  spec: {securityContext: {runAsUser: 0}}
+- kind: Pod
+  spec: {securityContext: {runAsNonRoot: &off !!bool false}}
+`;
+  assert.deepEqual((await rootFindings(t, text)).map((f) => f.line), [3, 8]);
+  const repeated = 'kind: Pod\nspec: {securityContext: {runAsUser: 0}}\n---\n'.repeat(105);
+  const first = await rootFindings(t, repeated);
+  assert.equal(first.length, 100);
+  assert.deepEqual(await rootFindings(t, repeated), first);
+});
+
+
+test('k8s/host-network-enabled ignores an unnamed nested flow mapping', async (t) => {
+  assert.deepEqual(await hostPositions(t, 'kind: Pod\nspec: {{hostNetwork: true}}\n'), []);
+});
+
+test('k8s/allow-privilege-escalation ignores unsupported ReplicaSets', async (t) => {
+  assert.deepEqual(await escalationFindings(t, 'kind: ReplicaSet\nspec:\n  template:\n    spec:\n      containers:\n      - name: app\n        securityContext: {allowPrivilegeEscalation: true}\n'), []);
+});
+
+
+test('k8s/run-as-root-user detects bare numeric zero spellings', async (t) => {
+  for (const value of ['0', '+0', '-0', '00', '0.0', '-0.00', '0_0', '0x0', '0x0_0', '0o0', '0b0', '+0b0_0', '&root !!int 0x0_0']) {
+    const text = `kind: Pod\nspec:\n  securityContext:\n    runAsUser: ${value}\n`;
+    assert.equal((await rootFindings(t, text)).length, 1, value);
+  }
+  for (const value of ['10', '1_0', '0.5', '0x1', '0o1', '0b1', '0x', '0x_', '"0"', "'0'", '!!str 0', '!!int "0"', '*root']) {
+    const text = `kind: Pod\nspec:\n  securityContext:\n    runAsUser: ${value}\n`;
+    assert.deepEqual(await rootFindings(t, text), [], value);
+  }
+});
+
+test('k8s/run-as-root-user ignores unsupported ReplicaSets', async (t) => {
+  assert.deepEqual(await rootFindings(t, 'kind: ReplicaSet\nspec:\n  template:\n    spec:\n      securityContext: {runAsUser: 0}\n      containers:\n      - securityContext: {runAsUser: 0}\n'), []);
+});
+
+test('k8s/run-as-root-user requires container list items', async (t) => {
+  for (const name of ['containers', 'initContainers', 'ephemeralContainers']) {
+    assert.deepEqual(await rootFindings(t, `kind: Pod\nspec:\n  ${name}:\n    securityContext:\n      runAsUser: 0\n`), []);
+    assert.deepEqual(await rootFindings(t, `kind: Pod\nspec: {${name}: {securityContext: {runAsUser: 0}}}\n`), []);
+    assert.equal((await rootFindings(t, `kind: Pod\nspec:\n  ${name}:\n  - securityContext:\n      runAsUser: 0\n`)).length, 1);
+  }
+});
+
+test('the container rules for Kubernetes read every YAML form', async (t) => {
+  const context = 'x: &x {allowPrivilegeEscalation: yes, runAsNonRoot: no}\n';
+  const forms = [
+    `${context}kind: Pod\nspec:\n  containers:\n  - securityContext: *x\n`,
+    `${context}kind: Pod\nspec:\n  containers:\n  - securityContext:\n      <<: *x\n`,
+    '{"kind": "Pod", "spec": {"containers": [{"securityContext":\n  {"allowPrivilegeEscalation": true, "runAsUser": 0}}]}}\n',
+    'kind: Pod\nspec:\n  containers: [\n    {securityContext: {"allowPrivilege\\x45scalation": true,\n      runAsUser: 0}}]\n',
+  ];
+  for (const text of forms) {
+    assert.equal((await escalationFindings(t, text)).length, 1, text);
+    assert.equal((await rootFindings(t, text)).length, 1, text);
+  }
+});

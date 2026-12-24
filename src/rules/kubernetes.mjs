@@ -8,7 +8,7 @@
 
 import { defineRule } from '../rule-api.mjs';
 import { reportFindingLimit } from './helpers.mjs';
-import { YAML_TRUE_WORDS, readYamlFile } from './yaml-file.mjs';
+import { YAML_FALSE_WORDS, YAML_TRUE_WORDS, readYamlFile } from './yaml-file.mjs';
 import { lowerWord, readYaml, resolveNode, scalarNode, scalarOffset, visitEntries } from './yaml-reader.mjs';
 
 const DOCS = 'docs/rules.md#';
@@ -118,8 +118,15 @@ function readManifest(ctx) {
 }
 
 /** Kubernetes rejects a quoted "true", unless a tag makes it a boolean. */
-function isTrue(value) {
-  return value !== null && (value.style === 'plain' ? !STRING_TAGS.has(value.tag) : BOOLEAN_TAGS.has(value.tag)) && YAML_TRUE_WORDS.has(lowerWord(value));
+function isBoolean(value, words) {
+  return value !== null && (value.style === 'plain' ? !STRING_TAGS.has(value.tag) : BOOLEAN_TAGS.has(value.tag)) && words.has(lowerWord(value));
+}
+const isTrue = (value) => isBoolean(value, YAML_TRUE_WORDS);
+const isFalse = (value) => isBoolean(value, YAML_FALSE_WORDS);
+
+/** The number zero in any YAML spelling. */
+function isZero(value) {
+  return value !== null && value.style === 'plain' && !STRING_TAGS.has(value.tag) && /^[-+]?0(?:[0_]*(?:\.0+)?|[xob][0_]*0)$/.test(value.value);
 }
 
 /** Collects one finding for each place in the file, up to the limit. */
@@ -222,6 +229,87 @@ const POD_SPEC_PATHS = new Map([
   ['Job', ['spec', 'template', 'spec']],
   ['CronJob', ['spec', 'jobTemplate', 'spec', 'template', 'spec']],
 ]);
+
+/** Every different value below the names of a path. */
+function follow(settings, object, path) {
+  let nodes = new Set([resolveNode(object)]);
+  for (const name of path) {
+    const next = new Set();
+    for (const node of nodes) for (const entry of settings.find(node, name)) next.add(resolveNode(entry.value));
+    nodes = next;
+  }
+  return nodes;
+}
+
+/**
+ * Calls `check` once for each pod spec of the given kinds, also in the items of
+ * a List. `names` are the settings that it looks up.
+ */
+function checkPodSpecs(ctx, supported, names, check) {
+  const { findings, add } = findingList(ctx);
+  const settings = settingReader(new Set(['kind', 'items', ...names, ...[...POD_SPEC_PATHS.values()].flat()]));
+  const kindsOf = (object) => settings.find(object, 'kind').map((entry) => scalarNode(entry.value)?.value);
+
+  for (const yaml of readManifest(ctx)) {
+    const addSetting = (setting, message) => add(yaml, scalarNode(setting.key).start, message);
+    const checked = new Set();
+    const checkObject = (object, kinds) => {
+      for (const kind of new Set(kinds)) {
+        if (!supported.includes(kind)) continue;
+        for (const spec of follow(settings, object, POD_SPEC_PATHS.get(kind))) {
+          if (checked.has(spec)) continue;
+          checked.add(spec);
+          check(spec, settings, addSetting);
+        }
+      }
+    };
+    // The rest of a document after a syntax error is still the same object.
+    let parts = [];
+    const endDocument = () => {
+      // Each kind once: a broken file can have very many parts.
+      const kinds = [...new Set(parts.flatMap(kindsOf))];
+      for (const part of parts) {
+        checkObject(part, kinds);
+        if (!kinds.includes('List')) continue;
+        for (const list of follow(settings, part, ['items'])) {
+          if (list?.kind !== 'seq') continue;
+          for (const item of new Set(list.items.map(resolveNode))) checkObject(item, kindsOf(item));
+        }
+      }
+      parts = [];
+    };
+    for (const document of yaml.documents) {
+      if (document.continued !== true) endDocument();
+      parts.push(document);
+    }
+    endDocument();
+  }
+  if (settings.limited) {
+    ctx.diagnostic?.('yaml-work-limit', `${ctx.path}: too many repeated settings; later pods were not checked`);
+  }
+  return findings;
+}
+
+const WORKLOAD_KINDS = ['Pod', 'Deployment', 'DaemonSet', 'StatefulSet', 'Job', 'CronJob'];
+const CONTAINER_KEYS = ['containers', 'initContainers', 'ephemeralContainers'];
+
+/** The different security contexts of the containers in a pod spec. */
+function containerContexts(settings, spec) {
+  const contexts = new Set();
+  const containers = new Set();
+  for (const key of CONTAINER_KEYS) {
+    for (const list of follow(settings, spec, [key])) {
+      if (list?.kind !== 'seq') continue;
+      for (const item of new Set(list.items.map(resolveNode))) {
+        if (containers.has(item)) continue;
+        containers.add(item);
+        for (const context of follow(settings, item, ['securityContext'])) contexts.add(context);
+      }
+    }
+  }
+  return contexts;
+}
+
 export const hostNetworkEnabledRule = defineRule({
   id: 'k8s/host-network-enabled',
   title: 'Kubernetes pod shares a host namespace',
@@ -235,65 +323,62 @@ export const hostNetworkEnabledRule = defineRule({
   fix: 'Remove hostNetwork, hostPID and hostIPC or set them to false. Expose ports through a Service and keep node level access to workloads that need it.',
   appliesTo: KUBERNETES_GLOBS,
   check(ctx) {
-    const { findings, add } = findingList(ctx);
-    const settings = settingReader(new Set(['kind', 'items', ...HOST_NAMESPACE_KEYS, ...[...POD_SPEC_PATHS.values()].flat()]));
-    const kindsOf = (object) => settings.find(object, 'kind').map((entry) => scalarNode(entry.value)?.value);
-
-    /** Every different value below the names of a path. */
-    function follow(object, path) {
-      let nodes = new Set([resolveNode(object)]);
-      for (const name of path) {
-        const next = new Set();
-        for (const node of nodes) for (const entry of settings.find(node, name)) next.add(resolveNode(entry.value));
-        nodes = next;
-      }
-      return nodes;
-    }
-
-    for (const yaml of readManifest(ctx)) {
-      const checked = new Set();
-      const checkObject = (object, kinds) => {
-        for (const kind of new Set(kinds)) {
-          const path = POD_SPEC_PATHS.get(kind);
-          if (path === undefined) continue;
-          for (const spec of follow(object, path)) {
-            if (checked.has(spec)) continue;
-            checked.add(spec);
-            for (const key of HOST_NAMESPACE_KEYS) {
-              for (const setting of settings.find(spec, key)) {
-                if (!isTrue(scalarNode(setting.value))) continue;
-                add(yaml, scalarNode(setting.key).start, `This pod spec sets ${key}: true and shares that namespace with the node. Remove it or set it to false.`);
-              }
-            }
-          }
+    return checkPodSpecs(ctx, [...POD_SPEC_PATHS.keys()], HOST_NAMESPACE_KEYS, (spec, settings, add) => {
+      for (const key of HOST_NAMESPACE_KEYS) {
+        for (const setting of settings.find(spec, key)) {
+          if (isTrue(scalarNode(setting.value))) add(setting, `This pod spec sets ${key}: true and shares that namespace with the node. Remove it or set it to false.`);
         }
-      };
-      // The rest of a document after a syntax error is still the same object.
-      let parts = [];
-      const endDocument = () => {
-        // Each kind once: a broken file can have very many parts.
-        const kinds = [...new Set(parts.flatMap(kindsOf))];
-        for (const part of parts) {
-          checkObject(part, kinds);
-          if (!kinds.includes('List')) continue;
-          for (const list of follow(part, ['items'])) {
-            if (list?.kind !== 'seq') continue;
-            for (const item of new Set(list.items.map(resolveNode))) checkObject(item, kindsOf(item));
-          }
-        }
-        parts = [];
-      };
-      for (const document of yaml.documents) {
-        if (document.continued !== true) endDocument();
-        parts.push(document);
       }
-      endDocument();
-    }
-    if (settings.limited) {
-      ctx.diagnostic?.('yaml-work-limit', `${ctx.path}: too many repeated settings; later pods were not checked`);
-    }
-    return findings;
+    });
   },
 });
 
-export const kubernetesRules = Object.freeze([privilegedContainerRule, hostNetworkEnabledRule]);
+export const allowPrivilegeEscalationRule = defineRule({
+  id: 'k8s/allow-privilege-escalation',
+  title: 'Kubernetes container allows privilege escalation',
+  category: 'k8s',
+  severity: 'error',
+  cwe: 'CWE-250',
+  owasp: ['A05:2021-Security Misconfiguration'],
+  docsUrl: `${DOCS}k8sallow-privilege-escalation`,
+  rationale:
+    'Allowing privilege escalation lets a process gain privileges through setuid binaries or file capabilities. A compromised container can acquire more privileges than its initial process had.',
+  fix: 'Set allowPrivilegeEscalation: false in each container securityContext to prevent child processes from gaining additional privileges.',
+  appliesTo: KUBERNETES_GLOBS,
+  check(ctx) {
+    return checkPodSpecs(ctx, WORKLOAD_KINDS, [...CONTAINER_KEYS, 'securityContext', 'allowPrivilegeEscalation'], (spec, settings, add) => {
+      for (const context of containerContexts(settings, spec)) {
+        for (const setting of settings.find(context, 'allowPrivilegeEscalation')) {
+          if (isTrue(scalarNode(setting.value))) add(setting, 'This container sets allowPrivilegeEscalation: true. Set allowPrivilegeEscalation: false in its securityContext.');
+        }
+      }
+    });
+  },
+});
+
+export const runAsRootUserRule = defineRule({
+  id: 'k8s/run-as-root-user',
+  title: 'Kubernetes security context allows root execution',
+  category: 'k8s',
+  severity: 'error',
+  cwe: 'CWE-250',
+  docsUrl: `${DOCS}k8srun-as-root-user`,
+  rationale: 'Running workloads as root gives a compromised process unnecessary privileges and increases the impact of a container escape.',
+  fix: 'Set runAsNonRoot: true and choose a nonzero runAsUser in the pod or container securityContext.',
+  appliesTo: KUBERNETES_GLOBS,
+  check(ctx) {
+    return checkPodSpecs(ctx, WORKLOAD_KINDS, [...CONTAINER_KEYS, 'securityContext', 'runAsUser', 'runAsNonRoot'], (spec, settings, add) => {
+      for (const context of new Set([...follow(settings, spec, ['securityContext']), ...containerContexts(settings, spec)])) {
+        for (const [key, isUnsafe, value] of [['runAsUser', isZero, '0'], ['runAsNonRoot', isFalse, 'false']]) {
+          for (const setting of settings.find(context, key)) {
+            if (isUnsafe(scalarNode(setting.value))) add(setting, `This securityContext sets ${key}: ${value}, allowing root execution. Set runAsNonRoot: true and use a nonzero runAsUser.`);
+          }
+        }
+      }
+    });
+  },
+});
+
+export const kubernetesRules = Object.freeze([
+  privilegedContainerRule, hostNetworkEnabledRule, allowPrivilegeEscalationRule, runAsRootUserRule,
+]);

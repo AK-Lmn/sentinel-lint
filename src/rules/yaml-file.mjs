@@ -2,8 +2,9 @@
 
 import { readYaml } from './yaml-reader.mjs';
 
-// YAML 1.1 has more than one word for true. Compose and Kubernetes accept them.
+// YAML 1.1 has more than one word for true and false. Compose and Kubernetes accept them.
 export const YAML_TRUE_WORDS = new Set(['true', 'yes', 'on', 'y']);
+export const YAML_FALSE_WORDS = new Set(['false', 'no', 'off', 'n']);
 
 const files = new WeakMap();
 
