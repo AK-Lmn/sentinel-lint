@@ -2,13 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { byRule, scanTree } from './helpers.mjs';
 
-const ID = 'gha/unpinned-docker-image';
+const ID = 'actions/unpinned-container-image';
 const FILE = '.github/workflows/images.yml';
 const DIGEST = 'a'.repeat(64);
 
 for (const reference of ['node', 'node:latest', 'node:22', 'registry.example:5000/team/app:v1',
   'node@sha256:abc', `node@sha512:${DIGEST}`, `node@sha256:${'g'.repeat(64)}`,
-  `node@sha256:${DIGEST}extra`, '${{ matrix.image }}']) {
+  `node@sha256:${DIGEST}extra`, 'node:${{ matrix.node }}', '${{ matrix.name }}:latest']) {
   test(`job image reports missing or malformed pin: ${reference}`, async (t) => {
     const result = await scanTree(t, { [FILE]: `jobs:\n  build:\n    container: '${reference}'\n` });
     const findings = byRule(result, ID);
@@ -52,4 +52,11 @@ test('many shared container and service maps produce deterministic bounded findi
   const locations = (result) => byRule(result, ID).map(({ line, column, message }) => ({ line, column, message }));
   assert.equal(locations(first).length, 1);
   assert.deepEqual(locations(first), locations(second));
+});
+
+test('an image or digest that comes from an expression is clean', async (t) => {
+  for (const reference of ['${{ matrix.image }}', 'node@${{ env.DIGEST }}', 'node:22@sha256:${{ matrix.digest }}', "${{ inputs.image || 'node:22' }}"]) {
+    const result = await scanTree(t, { [FILE]: `jobs:\n  build:\n    container: "${reference}"\n` });
+    assert.equal(byRule(result, ID).length, 0, reference);
+  }
 });

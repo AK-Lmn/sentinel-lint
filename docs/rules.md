@@ -164,6 +164,39 @@ spelling and action path casing stay significant. If the lockfile is absent,
 incomplete, stale or malformed for any part of the schema, the warning remains
 and reports that the action is not commit-pinned in the workflow or lockfile.
 
+## actions/unpinned-container-image
+
+**Severity:** warning. **CWE:** CWE-829.
+
+Job containers and service containers execute image code in GitHub Actions.
+Tags (including version tags and `latest`) can be replaced upstream. Pin each
+image to `repository@sha256:` followed by exactly 64 hexadecimal characters.
+A tag may precede the digest; registry ports and quoted references are supported.
+Malformed, partial and non-SHA-256 digests are reported too.
+
+The rule checks `.github/workflows/*.yml` and `.yaml`, at
+`jobs.<job>.container` (scalar or `image` mapping) and
+`jobs.<job>.services.<service>.image`. It uses the shared YAML reader, including
+flow mappings, escaped keys and aliases. Comments, scripts, arbitrary `image`
+keys and `uses: docker://...` are outside this rule. An image that is one
+expression, or whose digest comes from one, is not reported, because it can hold a
+pinned image. `node:${{ matrix.node }}` has no digest and is reported. Empty values
+are ignored. This checks pin syntax, without contacting registries
+or verifying that a digest exists. Shared aliases produce one finding per image
+scalar.
+
+```yaml
+jobs:
+  build:
+    container: node:22 # reported: a version tag is mutable too
+    services:
+      database:
+        image: postgres:latest # reported
+```
+
+Use a trusted registry's full SHA-256 digest for both references and update pins
+through a reviewed dependency update.
+
 ## actions/write-all-permissions
 
 - Severity: error
@@ -620,6 +653,71 @@ are ignored. Findings point to the setting key and are capped at 100 per file.
 Like the other Kubernetes rules, this reads any YAML form, including flow, JSON,
 aliases and `<<` merge keys, and does not render Helm templates.
 
+## k8s/host-path-volume
+
+- Severity: error
+- CWE: CWE-250
+- Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
+
+Reports a `hostPath` volume in the pod `volumes` of a `Pod`, `Deployment`,
+`DaemonSet`, `StatefulSet`, `Job` or `CronJob`, including items of a `List`. The
+finding points to the `path` key. Through such a volume a compromised workload can
+read files of the node, and with a writable mount it can take over the node.
+
+```yaml
+kind: Pod
+spec:
+  volumes:
+  - name: runtime
+    hostPath:
+      path: /var/run/docker.sock # finding
+  - name: cache
+    emptyDir: {} # clean
+```
+
+Every path is reported, not only sensitive ones, because a link inside a harmless
+looking directory can lead out of it. Some node agents, such as log collectors, need
+a `hostPath`. Mount the narrowest path with `readOnly: true` and ignore the finding
+with a reason.
+
+A `hostPath` key outside pod volumes, for example in a `ConfigMap`, a
+`PersistentVolume` or a container `env`, stays clean, and so do comments and block
+scalar text. The volumes can be written in any YAML form: block, flow, JSON, an
+alias or a `<<` merge key. Helm templates are not rendered, but a `path` that comes
+from one is reported, because the volume is there with any value. The rule reports
+at most 100 findings per file.
+
+## k8s/dangerous-linux-capabilities
+
+- Severity: error
+- CWE: CWE-250
+- Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
+
+Reports each of these capabilities in `securityContext.capabilities.add` of a
+container: `ALL`, `SYS_ADMIN`, `NET_ADMIN`, `SYS_PTRACE`, `SYS_MODULE` and
+`DAC_OVERRIDE`. Lower case names and a `CAP_` prefix are recognized. Covers
+`containers`, `initContainers` and `ephemeralContainers` of `Pod`, `Deployment`,
+`DaemonSet`, `StatefulSet`, `Job` and `CronJob`, including items of a `List`.
+
+```yaml
+kind: Pod
+spec:
+  containers:
+  - name: app
+    securityContext:
+      capabilities:
+        drop: [ALL]
+        add:
+        - SYS_ADMIN # finding
+        - NET_BIND_SERVICE # clean
+```
+
+The same names under `drop` stay clean, and so do other capabilities, comments,
+block scalar text and lists outside a container `securityContext`. The list can be
+written in any YAML form: block, flow, JSON, an alias or a `<<` merge key. Helm
+templates are not rendered, so a templated name is not reported. The rule reports at
+most 100 findings per file.
+
 ## circleci/mutable-orb
 
 - Severity: warning
@@ -1000,35 +1098,3 @@ credentials.
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for the contract and
 [GOOD_FIRST_ISSUES.md](../GOOD_FIRST_ISSUES.md) for ready to claim
 specifications.
-
-## gha/unpinned-docker-image
-
-**Severity:** warning. **CWE:** CWE-829.
-
-Job containers and service containers execute image code in GitHub Actions.
-Tags (including version tags and `latest`) can be replaced upstream. Pin each
-image to `repository@sha256:` followed by exactly 64 hexadecimal characters.
-A tag may precede the digest; registry ports and quoted references are supported.
-Malformed, partial and non-SHA-256 digests are reported too.
-
-The rule checks `.github/workflows/*.yml` and `.yaml`, at
-`jobs.<job>.container` (scalar or `image` mapping) and
-`jobs.<job>.services.<service>.image`. It uses the shared YAML reader, including
-flow mappings, escaped keys and aliases. Comments, scripts, arbitrary `image`
-keys and `uses: docker://...` are outside this rule. Expressions in image values
-are reported because a static scan cannot establish their resolved digest;
-empty values are ignored. This checks pin syntax, without contacting registries
-or verifying that a digest exists. Shared aliases produce one finding per image
-scalar.
-
-```yaml
-jobs:
-  build:
-    container: node:22 # reported: a version tag is mutable too
-    services:
-      database:
-        image: postgres:latest # reported
-```
-
-Use a trusted registry's full SHA-256 digest for both references and update pins
-through a reviewed dependency update.

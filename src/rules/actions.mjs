@@ -1119,12 +1119,19 @@ const envFileInjection = defineRule({
   },
 });
 
-const unpinnedDockerImage = defineRule({
-  id: 'gha/unpinned-docker-image',
+/** True when the whole image or its digest is an expression, so it can be pinned. */
+function pinIsExpression(image) {
+  const digest = image.lastIndexOf('@');
+  return findExpressions(image).some(({ start, end }) => (start === 0 && end === image.length) || (digest !== -1 && end > digest));
+}
+
+const unpinnedContainerImage = defineRule({
+  id: 'actions/unpinned-container-image',
   title: 'Workflow container image is not pinned to a SHA-256 digest',
+  category: 'actions',
   severity: 'warning',
   cwe: 'CWE-829',
-  docsUrl: DOCS + 'ghaunpinned-docker-image',
+  docsUrl: `${DOCS}actionsunpinned-container-image`,
   rationale: 'Job and service image tags can move to different code without a workflow change. A SHA-256 digest freezes the reviewed image.',
   fix: 'Pin the image to repository@sha256: followed by its full 64 hexadecimal character digest.',
   appliesTo: REPOSITORY_WORKFLOW_GLOBS,
@@ -1143,7 +1150,8 @@ const unpinnedDockerImage = defineRule({
       seenImages.add(scalar);
       // Require the entire suffix: partial, wrong-algorithm and malformed pins
       // do not provide the immutable SHA-256 reference this rule promises.
-      if (/^[^@\s]+@sha256:[a-fA-F0-9]{64}$/.test(scalar.value.trim())) return;
+      const reference = scalar.value.trim();
+      if (/^[^@\s]+@sha256:[a-fA-F0-9]{64}$/.test(reference) || pinIsExpression(reference)) return;
       findings.push({
         ...model.yaml.position(node.kind === 'alias' ? node.start : scalarOffset(scalar, 0)),
         message: 'Container image is not pinned to a full SHA-256 digest. Use image@sha256: followed by 64 hexadecimal characters.',
@@ -1184,11 +1192,11 @@ const unpinnedDockerImage = defineRule({
 });
 
 export const actionRules = Object.freeze([
-  unpinnedDockerImage,
   scriptInjection,
   githubScriptInjection,
   expressionDataflow,
   unpinnedAction,
+  unpinnedContainerImage,
   writeAllPermissions,
   pullRequestTargetCheckout,
   missingPermissions,

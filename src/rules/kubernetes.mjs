@@ -367,7 +367,8 @@ function checkPodSpecs(ctx, supported, names, check) {
   const kindsOf = (object) => settings.find(object, 'kind').map((entry) => scalarNode(entry.value)?.value);
 
   for (const yaml of readManifest(ctx)) {
-    const addSetting = (setting, message) => add(yaml, scalarNode(setting.key).start, message);
+    const addAt = (node, message) => add(yaml, scalarNode(node).start, message);
+    const addSetting = (setting, message) => addAt(setting.key, message);
     const checked = new Set();
     const checkObject = (object, kinds) => {
       for (const kind of new Set(kinds)) {
@@ -375,7 +376,7 @@ function checkPodSpecs(ctx, supported, names, check) {
         for (const spec of follow(settings, object, POD_SPEC_PATHS.get(kind))) {
           if (checked.has(spec)) continue;
           checked.add(spec);
-          check(spec, settings, addSetting);
+          check(spec, settings, addSetting, addAt);
         }
       }
     };
@@ -495,6 +496,82 @@ export const runAsRootUserRule = defineRule({
   },
 });
 
+/** True for a value that is left out or null. A Helm action can supply one. */
+function isMissing(ctx, setting) {
+  const value = resolveNode(setting.value);
+  if (value !== null && value.kind !== 'scalar') return false;
+  if (value !== null && value.value !== '' && !(value.style === 'plain' && /^(?:~|null|Null|NULL)$/.test(value.value))) return false;
+  return !/^[^\n]{0,200}?:[ \t]*\{\{/.test(ctx.text.slice(scalarNode(setting.key).start, scalarNode(setting.key).start + 256));
+}
+
+export const hostPathVolumeRule = defineRule({
+  id: 'k8s/host-path-volume',
+  title: 'Kubernetes pod mounts a path of its node',
+  category: 'k8s',
+  severity: 'error',
+  cwe: 'CWE-250',
+  owasp: ['A05:2021-Security Misconfiguration'],
+  docsUrl: `${DOCS}k8shost-path-volume`,
+  rationale:
+    'A hostPath volume gives a pod access to files of its node. A compromised workload can read credentials of the node or of other pods, and with a writable mount or the container runtime socket it can take over the node.',
+  fix: 'Use an emptyDir, configMap, secret or persistentVolumeClaim volume. If a node agent really needs a hostPath, mount the narrowest path with readOnly: true and ignore this finding with a reason.',
+  appliesTo: KUBERNETES_GLOBS,
+  check(ctx) {
+    return checkPodSpecs(ctx, WORKLOAD_KINDS, ['volumes', 'hostPath', 'path'], (spec, settings, add) => {
+      for (const volumes of follow(settings, spec, ['volumes'])) {
+        if (volumes?.kind !== 'seq') continue;
+        for (const volume of new Set(volumes.items.map(resolveNode))) {
+          for (const hostPath of follow(settings, volume, ['hostPath'])) {
+            for (const setting of settings.find(hostPath, 'path')) {
+              if (!isMissing(ctx, setting)) add(setting, 'This volume uses hostPath to mount a path of the node. Use an emptyDir, configMap, secret or persistentVolumeClaim volume instead.');
+            }
+          }
+        }
+      }
+    });
+  },
+});
+
+const DANGEROUS_CAPABILITIES = new Set([
+  'ALL', 'SYS_ADMIN', 'NET_ADMIN', 'SYS_PTRACE', 'SYS_MODULE', 'DAC_OVERRIDE',
+]);
+
+/** The capability a list item names, without the optional CAP_ prefix. */
+function capabilityName(node) {
+  return (scalarNode(node)?.value ?? '').toUpperCase().replace(/^CAP_/, '');
+}
+
+export const dangerousLinuxCapabilitiesRule = defineRule({
+  id: 'k8s/dangerous-linux-capabilities',
+  title: 'Kubernetes container adds a dangerous Linux capability',
+  category: 'k8s',
+  severity: 'error',
+  cwe: 'CWE-250',
+  owasp: ['A05:2021-Security Misconfiguration'],
+  docsUrl: `${DOCS}k8sdangerous-linux-capabilities`,
+  rationale:
+    'Capabilities such as SYS_ADMIN or SYS_MODULE give a container much of the power of root on its node. A compromised workload can use them to change the kernel or network of the node, read the memory of other processes or leave the container.',
+  fix: 'Remove the capability from capabilities.add. Set drop: [ALL] and add back only narrow capabilities the workload needs, such as NET_BIND_SERVICE.',
+  appliesTo: KUBERNETES_GLOBS,
+  check(ctx) {
+    // Many containers can share one list through an alias. It is read once.
+    const lists = new Set();
+    return checkPodSpecs(ctx, WORKLOAD_KINDS, [...CONTAINER_KEYS, 'securityContext', 'capabilities', 'add'], (spec, settings, _add, addAt) => {
+      for (const context of containerContexts(settings, spec)) {
+        for (const list of follow(settings, context, ['capabilities', 'add'])) {
+          if (list?.kind !== 'seq' || lists.has(list)) continue;
+          lists.add(list);
+          for (const item of list.items) {
+            const name = capabilityName(item);
+            if (DANGEROUS_CAPABILITIES.has(name)) addAt(item, `This container adds the ${name} capability. Remove it and add only the narrow capabilities the workload needs.`);
+          }
+        }
+      }
+    });
+  },
+});
+
 export const kubernetesRules = Object.freeze([
   privilegedContainerRule, hostNetworkEnabledRule, allowPrivilegeEscalationRule, runAsRootUserRule,
+  hostPathVolumeRule, dangerousLinuxCapabilitiesRule,
 ]);
