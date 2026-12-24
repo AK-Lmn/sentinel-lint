@@ -834,6 +834,59 @@ legacy pod annotation `container.apparmor.security.beta.kubernetes.io/<name>: un
 This setting disables AppArmor mandatory access control restrictions. Use
 `RuntimeDefault` or `Localhost` with an approved profile.
 
+## k8s/host-port-exposed
+
+- Severity: warning
+- CWE: CWE-668
+- Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
+
+Reports a positive `hostPort` in the `ports` of `containers`, `initContainers`
+and `ephemeralContainers`, for the same kinds and lists as
+`k8s/host-network-enabled`. It opens the port on the network interface of the
+node, so clients reach the container without going through a Service, and
+depending on the network plugin also past network policies.
+
+```yaml
+kind: Pod
+spec:
+  containers:
+  - name: app
+    ports:
+    - containerPort: 8080 # clean
+    - containerPort: 9090
+      hostPort: 9090 # finding
+```
+
+`hostPort: 0` means that no port is bound and stays clean. So does a quoted
+number, which Kubernetes rejects, and a value that a Helm template fills in. A
+port with `hostIP: 127.0.0.1` is reported too, because every process on the node
+can still reach it.
+
+## k8s/writable-root-filesystem
+
+- Severity: warning
+- CWE: CWE-732
+- Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
+
+Reports explicit `readOnlyRootFilesystem: false` in the `securityContext` of
+`containers`, `initContainers` and `ephemeralContainers`, for the same kinds and
+lists as `k8s/host-network-enabled`. A compromised process can then change
+binaries or store its own tools in the container. Set the value to `true` and
+mount an `emptyDir` volume for each path the workload writes to.
+
+```yaml
+kind: Pod
+spec:
+  containers:
+  - name: app
+    securityContext:
+      readOnlyRootFilesystem: false # finding, clean when true
+```
+
+A container that leaves the setting out also has a writable root filesystem, but
+is not reported. Neither is a quoted `"false"`, which Kubernetes rejects, or a
+value that a Helm template fills in.
+
 ## k8s/proc-mount-unmasked
 
 - Severity: error
@@ -1310,10 +1363,15 @@ A call under `if __name__ == "__main__":` is reported too, because
 `asyncio.run(main(), debug=True)`, are not reported, and comments and string
 literals are ignored.
 
-Not covered: an app that comes from another file, from a function such as
-`create_app()` or from a subclass of `Flask`, `app.debug = True`, and `debug`
-set in the app configuration, passed by position, or taken from a variable or
-`**kwargs`.
+The rule goes by the name in the whole file. Once a file assigns `app` from
+`Flask(...)`, every `app.run(debug=True)` in it is reported, also where a
+function has a parameter or another object with that name.
+
+Not covered: an app that only comes from another file or from a subclass of
+`Flask`, `app.debug = True`, and `debug` set in the app configuration, passed by
+position, or taken from a variable or `**kwargs`. A name such as `app` in
+`app = create_app()` is followed only if the file also assigns it from
+`Flask(...)`.
 
 ## supply-chain/lifecycle-script
 
