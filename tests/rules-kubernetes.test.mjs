@@ -477,24 +477,48 @@ test('k8s/host-network-enabled ignores an unnamed nested flow mapping', async (t
   assert.deepEqual(await hostPositions(t, 'kind: Pod\nspec: {{hostNetwork: true}}\n'), []);
 });
 
-test('k8s/allow-privilege-escalation ignores unsupported ReplicaSets', async (t) => {
-  assert.deepEqual(await escalationFindings(t, 'kind: ReplicaSet\nspec:\n  template:\n    spec:\n      containers:\n      - name: app\n        securityContext: {allowPrivilegeEscalation: true}\n'), []);
-});
-
 
 test('k8s/run-as-root-user detects bare numeric zero spellings', async (t) => {
-  for (const value of ['0', '+0', '-0', '00', '0.0', '-0.00', '0_0', '0x0', '0x0_0', '0o0', '0b0', '+0b0_0', '&root !!int 0x0_0']) {
+  for (const value of ['0', '+0', '-0', '00', '0.0', '-0.00', '0_0', '0x0', '0x0_0', '0o0', '0b0', '+0b0_0', '&root !!int 0x0_0', '!!int "0"', "!!int '0'", '!<tag:yaml.org,2002:int> "0"']) {
     const text = `kind: Pod\nspec:\n  securityContext:\n    runAsUser: ${value}\n`;
     assert.equal((await rootFindings(t, text)).length, 1, value);
   }
-  for (const value of ['10', '1_0', '0.5', '0x1', '0o1', '0b1', '0x', '0x_', '"0"', "'0'", '!!str 0', '!!int "0"', '*root']) {
+  for (const value of ['10', '1_0', '0.5', '0x1', '0o1', '0b1', '0x', '0x_', '"0"', "'0'", '!!str 0', '!!int "1"', '!!str "0"', '*root']) {
     const text = `kind: Pod\nspec:\n  securityContext:\n    runAsUser: ${value}\n`;
     assert.deepEqual(await rootFindings(t, text), [], value);
   }
 });
 
-test('k8s/run-as-root-user ignores unsupported ReplicaSets', async (t) => {
-  assert.deepEqual(await rootFindings(t, 'kind: ReplicaSet\nspec:\n  template:\n    spec:\n      securityContext: {runAsUser: 0}\n      containers:\n      - securityContext: {runAsUser: 0}\n'), []);
+test('the container rules for Kubernetes check every kind with a pod template', async (t) => {
+  const spec = '{hostNetwork: true, containers: [{name: a, securityContext: {allowPrivilegeEscalation: true, runAsUser: 0}}]}';
+  for (const text of [
+    `kind: ReplicaSet\nspec: {template: {spec: ${spec}}}\n`,
+    `kind: ReplicationController\nspec: {template: {spec: ${spec}}}\n`,
+    `kind: PodTemplate\ntemplate: {spec: ${spec}}\n`,
+  ]) {
+    const result = await scanTree(t, { 'k8s/a.yaml': text });
+    for (const rule of [HOST_RULE, ESCALATION_RULE, ROOT_RULE]) assert.equal(byRule(result, rule).length, 1, `${rule} ${text}`);
+  }
+});
+
+test('the container rules for Kubernetes read typed lists', async (t) => {
+  const spec = '{hostNetwork: true, containers: [{name: a, securityContext: {allowPrivilegeEscalation: true, runAsUser: 0}}]}';
+  const template = `{spec: {template: {spec: ${spec}}}}`;
+  for (const [text, expected] of [
+    [`kind: PodList\nitems:\n- kind: Pod\n  spec: ${spec}\n`, 1],
+    // The items of a typed list are of its kind when they do not say one.
+    [`kind: PodList\nitems:\n- spec: ${spec}\n- {spec: ${spec}}\n`, 2],
+    [`{"kind": "DeploymentList", "items": [${template}]}\n`, 1],
+    [`kind: CronJobList\nitems: [{spec: {jobTemplate: ${template}}}]\n`, 1],
+    [`kind: PodTemplateList\nitems: [{template: {spec: ${spec}}}]\n`, 1],
+    [`kind: DeploymentList\nitems: [{kind: Pod, spec: ${spec}}]\n`, 1],
+    [`kind: PodList\nitems: [${template}]\n`, 0],
+    [`kind: List\nitems: [{spec: ${spec}}]\n`, 0],
+    [`kind: NodeList\nitems: [{spec: ${spec}}]\n`, 0],
+  ]) {
+    const result = await scanTree(t, { 'k8s/a.yaml': text });
+    for (const rule of [HOST_RULE, ESCALATION_RULE, ROOT_RULE]) assert.equal(byRule(result, rule).length, expected, `${rule} ${text}`);
+  }
 });
 
 test('k8s/run-as-root-user requires container list items', async (t) => {
