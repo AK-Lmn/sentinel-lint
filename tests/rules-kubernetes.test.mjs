@@ -958,3 +958,71 @@ spec:
   });
   assert.equal(byRule(nonK8s, 'k8s/proc-mount-unmasked').length, 0);
 });
+
+const AUTOMOUNT_RULE = 'k8s/automount-service-account-token';
+
+async function automountFindings(t, text, file = 'k8s/workload.yaml') {
+  return byRule(await scanTree(t, { [file]: text }), AUTOMOUNT_RULE);
+}
+
+test('k8s/automount-service-account-token flags the pod spec of every workload', async (t) => {
+  for (const kind of ['Pod', 'Deployment', 'DaemonSet', 'StatefulSet', 'ReplicaSet', 'Job', 'CronJob']) {
+    const keys = kind === 'Pod' ? ['spec'] : kind === 'CronJob'
+      ? ['spec', 'jobTemplate', 'spec', 'template', 'spec'] : ['spec', 'template', 'spec'];
+    const indent = '  '.repeat(keys.length);
+    const lines = [
+      `kind: ${kind}`,
+      ...keys.map((key, depth) => `${'  '.repeat(depth)}${key}:`),
+      `${indent}automountServiceAccountToken: true`,
+    ];
+    const found = await automountFindings(t, `${lines.join('\n')}\n`);
+    assert.equal(found.length, 1, kind);
+    assert.equal(found[0].line, lines.length);
+    assert.equal(found[0].column, indent.length + 1);
+    assert.equal(found[0].severity, 'warning');
+    assert.equal(found[0].cwe, 'CWE-250');
+    assert.match(found[0].message, /automountServiceAccountToken: true/);
+  }
+});
+
+test('k8s/automount-service-account-token reads Lists and Helm templates', async (t) => {
+  const text = `kind: List
+items:
+- kind: Pod
+  spec: {automountServiceAccountToken: true}
+- kind: Deployment
+  spec:
+    template:
+      spec:
+{{- if .Values.api }}
+        automountServiceAccountToken: true
+{{- end }}
+        containers: []
+`;
+  assert.deepEqual((await automountFindings(t, text, 'charts/app/templates/web.yaml')).map((f) => f.line), [4, 10]);
+});
+
+test('k8s/automount-service-account-token leaves false and near misses clean', async (t) => {
+  const text = `kind: Pod
+metadata:
+  annotations: {note: "automountServiceAccountToken: true"}
+spec:
+  # automountServiceAccountToken: true
+  automountServiceAccountToken: false
+  containers:
+  - name: app
+    env: [{name: automountServiceAccountToken, value: "true"}]
+---
+kind: Pod
+spec:
+  containers: [{name: app}]
+---
+kind: Pod
+spec: {automountServiceAccountToken: "true"}
+---
+kind: ServiceAccount
+automountServiceAccountToken: true
+`;
+  assert.deepEqual(await automountFindings(t, text), []);
+  assert.deepEqual(await automountFindings(t, 'kind: Pod\nspec: {automountServiceAccountToken: true}\n', 'config/pod.yaml'), []);
+});

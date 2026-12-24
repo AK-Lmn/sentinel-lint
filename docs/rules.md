@@ -808,6 +808,21 @@ Flags `procMount: Unmasked` inside `securityContext` on `containers`,
 procfs paths to processes in the container. Set `procMount: Default` or remove
 the field. Comments, annotations and `procMount: Default` stay clean.
 
+## k8s/automount-service-account-token
+
+- Severity: warning
+- CWE: CWE-250
+- OWASP: A05:2021-Security Misconfiguration
+- Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
+
+Flags `automountServiceAccountToken: true` in the pod spec of a `Pod`,
+`PodTemplate`, `Deployment`, `StatefulSet`, `DaemonSet`, `ReplicaSet`,
+`ReplicationController`, `Job` or `CronJob`, including items of a `List`. Every
+container of the pod can then read a token for the Kubernetes API. Set the field
+to `false`. If the workload calls the API, give it its own service account with
+narrow roles and ignore the finding with a reason. `false`, a missing field and
+the same field on a `ServiceAccount` stay clean.
+
 ## circleci/mutable-orb
 
 - Severity: warning
