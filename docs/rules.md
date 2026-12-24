@@ -384,8 +384,11 @@ Flags `RUN` instructions that pipe `curl` or `wget` output into `sh`, `bash` or
 another shell, including `sudo` and `env` wrappers, shells named by path, shell
 `-c` wrappers, exec form, here-documents, `ONBUILD`, `bash <(curl ...)`,
 `eval "$(curl ...)"` and backslash continuations. A quoted echo example that only prints text is not flagged.
-A script given to `-c` is flagged when that script runs the download, so
-`sh -c "curl ... | tar xz"` is not.
+A script given to `-c` is flagged when it runs the download. It is not flagged
+when all of it is plain text that can be read and no shell gets the download, as
+in `sh -c "curl ... | tar xz"`. A script with variables, backslashes, joined
+quotes or a program that this rule does not know is flagged when it holds a
+download and a pipe, because it cannot be ruled out.
 
 A here-document is read when the `RUN` starts with it or with a shell, as in
 `RUN <<EOF` and `RUN bash <<EOF`. One that reaches a shell later in the line, as in
@@ -519,7 +522,7 @@ strings and credential-shaped text are not copied into evidence.
 Flags literal credentials in `env`, `headers`, URLs, `command` and `args`. In
 `args` that is a vendor token, a header, or the value of a flag such as
 `--api-key`. A connection string with a password is found in `env` and `args`,
-unless the password equals the user name or the host is this machine. Both documented manifest shapes are understood: `mcpServers` and
+unless the password equals the user name, is a sample such as `password` or a name in capitals, starts with `$`, or the host is empty or this machine. Both documented manifest shapes are understood: `mcpServers` and
 `servers`. Values that are environment references, template expressions,
 placeholder text, file paths or plain endpoints are ignored.
 

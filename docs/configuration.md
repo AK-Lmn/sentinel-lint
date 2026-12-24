@@ -73,6 +73,7 @@ A scan is incomplete when a finding could be missing:
   instruction file, MCP manifest, `package.json` or `.npmrc` that is larger than `maxFileSize`
 - one of those names as a symbolic link to a file that the scan did not read
 - a rule or plugin that failed, or a file that is too large or too deeply nested for a rule
+- a file that goes over a work limit, for example one that repeats a large block through YAML aliases or holds many quotes or lists that never close. For workflows there is also a limit on what all files of a scan together repeat through aliases
 
 The reports name every reason, `summary.complete` is `false` in JSON and
 `executionSuccessful` is `false` in SARIF. To get a complete scan, raise the

@@ -19,7 +19,7 @@ A security release. Update if you use sentinel-lint to block pull requests.
 - Scanning `.github`, `.github/workflows` or one workflow file by path ran no Actions rules.
 - Files in UTF-16 or with one NUL byte, and a `CLAUDE.md` that is a link to another file in the repository, were skipped without a word.
 - The GitHub Action scanned nothing and passed when its own folder was reached through a symbolic link, as on some self-hosted runners.
-- Crafted files could keep the scanner busy for minutes. The work for one file is now limited, and a file that goes over a limit makes the scan incomplete.
+- Crafted files could keep the scanner busy for minutes. The work for one file is now limited, and so is what all workflows of a scan together repeat through YAML aliases. Going over a limit makes the scan incomplete. The other limits are per file, so many large crafted files still take time in proportion to their number.
 - A file name, a configuration key or an MCP server name could write a workflow command into a CI log, or a link into the step summary.
 
 ### Changed
@@ -31,7 +31,7 @@ A security release. Update if you use sentinel-lint to block pull requests.
 
 ### Fixed
 
-- `container/curl-pipe-shell` and `agent/shell-override-instruction` reported every `sh -c` near a `curl` and any pipe, for example `sh -c "curl ... | tar xz"`. Now the quoted script itself has to run the download.
+- `container/curl-pipe-shell` and `agent/shell-override-instruction` reported every `sh -c` near a `curl` and any pipe, for example `sh -c "curl ... | tar xz"`. In a Dockerfile, a script that is plain enough to be read in full and gives nothing to a shell is no longer reported. A script with variables, backslashes, joined quotes or unknown programs still is.
 - `actions/expression-dataflow` reported an env value that can only be fixed text, true or false, for example `${{ inputs.full && '--all' || '' }}`.
 
 ### Added
@@ -51,6 +51,7 @@ A security release. Update if you use sentinel-lint to block pull requests.
   - one of those files as a symbolic link to a file that the scan did not read
   - a file or folder that cannot be read, or folders more than 32 levels deep
   - a rule or plugin that fails, or a file that is too large or too deeply nested for a rule
+  - a file that goes over a work limit, for example one that repeats a large block through YAML aliases or holds many quotes or lists that never close
 
   Raise the limit or exclude the path. `--fail-on off` and `fail-on: none` still never fail after a scan.
 - An unsafe expression in a YAML comment is no longer reported, because GitHub never runs it.
