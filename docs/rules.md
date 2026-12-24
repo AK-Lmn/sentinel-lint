@@ -1258,6 +1258,35 @@ subprocess.run(["echo", user_input])
 Pass the command and its arguments as a list and omit `shell=True` (or set
 `shell=False`).
 
+## repo/python-tempfile-mktemp
+
+- Severity: warning
+- CWE: CWE-377
+- Files: `**/*.py`
+
+Flags Python calls to `tempfile.mktemp`, including under an imported name such
+as `from tempfile import mktemp` or `import tempfile as tf`. A `mktemp(...)`
+that was not imported from `tempfile` is not reported, and neither are
+comments and string literals.
+
+`mktemp` returns a file name without creating the file. Until the program opens
+that name, another local user can create a file or a symbolic link there.
+
+```python
+# finding
+path = tempfile.mktemp()
+with open(path, "w") as handle:
+    handle.write(data)
+
+# safe
+with tempfile.NamedTemporaryFile("w") as handle:
+    handle.write(data)
+fd, path = tempfile.mkstemp()
+```
+
+Use `tempfile.NamedTemporaryFile` or `tempfile.mkstemp`. Both create the file
+when they choose its name.
+
 ## supply-chain/lifecycle-script
 
 Severity: `error` | CWE: CWE-829 | OWASP: A08:2021-Software and Data Integrity Failures | Applies to: `**/package.json`
