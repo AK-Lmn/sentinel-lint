@@ -744,6 +744,26 @@ test('a value is skipped where bash runs a copy of it in a less visible way', as
   ]);
 });
 
+test('a value is skipped where bash reads it as a parameter, or a container hands it to a shell', async (t) => {
+  const set = `T="${V}"`;
+  await assertSkipped(t, [
+    `${set}\necho "\${!T}"`,
+    `${set}\necho "\${!T:-none}"`,
+    `${set}\nU="$T"\necho "\${!U}"`,
+    `read -r T <<< "${V}"\necho "\${!T}"`,
+    `${set}\ndeclare -n r="$T"\necho "$r"`,
+    `f() { local -rn r="$1"; echo "$r"; }\n${set}\nf "$T"`,
+    `docker run --entrypoint sh img "${V}"`,
+    `docker run --rm --entrypoint=bash img "${V}"`,
+    `${set}\npodman run --entrypoint sh img "$T"`,
+    `echo "${V}" | docker run -i --entrypoint sh img`,
+  ], /as code|unsafe way|name of a variable|names a variable|variable/);
+  await assertFixed(t, [
+    `${set}\na=(1 2)\necho "$T" "\${!a[@]}"`,
+    `docker build --label "title=${V}" .`,
+  ]);
+});
+
 test('PowerShell keeps a variable that is used for more than printing', async (t) => {
   const shell = '        shell: pwsh\n';
   const set = `$t = "${V}"`;

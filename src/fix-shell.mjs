@@ -85,6 +85,10 @@ const SED_WRITES = /(?:^|[;{}\s$/|#,])[gipIM0-9]*[wW]\s*\S|[wW]\s+\S|^-[a-zA-Z]*
 const LAST_ARGUMENT = /\$(?:_|\{[!#]?_)(?![A-Za-z0-9_])/;
 // The index in ${a[index]} and the offset and length in ${a:offset:length}.
 const PARAMETER_ARITHMETIC = /\$\{[!#]?[A-Za-z0-9_@*]{1,100}(?:\[([^\]]{0,1000})\]?)?(?::(?![-=?+])([^}]{0,1000}))?/g;
+// "${!name}" reads its value as a parameter, and an index in that can run code.
+const INDIRECT = /\$\{!([A-Za-z_][A-Za-z0-9_]*)/g;
+// With this option the words after the image go to another program.
+const ENTRYPOINT = /^--entrypoint(?:=|$)/;
 const CODE_OPTIONS = /^(?:-c|-exec|-execdir|--exec|--eval|--execute|--command|--jq|--template)(?:=|$)/;
 const ARITHMETIC_TESTS = new Set(['-eq', '-ne', '-lt', '-le', '-gt', '-ge']);
 const PATTERN_OPERATORS = new Set(['=', '==', '!=', '=~']);
@@ -689,6 +693,7 @@ function codeReason(command, target, stdin) {
   if (stdin && filterMatches(words.filter((word) => !word.text.startsWith('-')), SED, SED_RUNS)) return REASONS.code;
   // Git runs some of its settings, such as an alias that starts with "!".
   if (!stdin && info.name === 'git' && /^(?:config|-c)$/.test(words[info.index + 1]?.text ?? '')) return REASONS.code;
+  if (words.slice(info.index + 1).some((word) => ENTRYPOINT.test(word.text))) return REASONS.code;
   const anywhere = stdin ? STDIN_CODE : CODE_COMMANDS;
   for (let index = info.index; index < words.length; index += 1) {
     const name = baseName(words[index].text);
@@ -769,6 +774,8 @@ function wholeScriptReason(reader) {
     if (words.some((word) => word.text === 'expand_aliases' || word.text.startsWith('BASH_ALIASES'))) return REASONS.alias;
     // Bash evaluates everything that is assigned to an integer variable.
     if (DECLARERS.has(info.name) && words.some((word) => /^-[a-zA-Z]*i/.test(word.text))) return REASONS.arithmetic;
+    // The value of a name reference is read like the name in "${!name}".
+    if (DECLARERS.has(info.name) && words.some((word) => /^-[a-zA-Z]*n/.test(word.text))) return REASONS.variableName;
     const runsText = info.name === 'eval' || info.name === 'trap'
       || (info.name !== null && INTERPRETERS.test(info.name) && words.some((word) => /^-[a-z]*c$/.test(word.text)));
     if (runsText) reader.checkHidden(reader.text.slice(command.start, command.end));
@@ -1002,6 +1009,7 @@ function collectCodeNames(reader) {
   };
   for (const [start, end] of reader.arithmetic) addAll(text.slice(start, end));
   for (const [, index = '', offset = ''] of text.matchAll(PARAMETER_ARITHMETIC)) addAll(`${index} ${offset}`);
+  for (const [, name] of text.matchAll(INDIRECT)) names.add(name);
   // A function that reads "$1" can run it, so then what it is given counts too.
   const calls = [];
   let runsSomething = false;
