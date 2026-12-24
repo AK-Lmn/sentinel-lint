@@ -23,6 +23,39 @@ test('repo/hardcoded-token ignores documentation placeholder lines', async (t) =
   assert.equal(byRule(result, 'repo/hardcoded-token').length, 0);
 });
 
+test('repo/hardcoded-token flags Neon keys and generated database passwords', async (t) => {
+  const key = `napi_${'a1b2c3d4'.repeat(8)}`;
+  const password = `npg_${'aB3dE6gH9kLm'}`;
+  const result = await scanTree(t, {
+    '.env': `NEON_API_KEY=${key}\nDATABASE_URL=postgresql://owner:${password}@ep-quiet-sun-a1b2c3d4.eu-central-1.aws.neon.tech/app?sslmode=require\nDATABASE_URL=postgresql://owner:npg_${'aBcDeFgHiJkL'}@ep-quiet-sun-a1b2c3d4.eu-central-1.aws.neon.tech/app\n`,
+  });
+  const findings = byRule(result, 'repo/hardcoded-token');
+  assert.deepEqual(
+    findings.map(({ line, column, message }) => [line, column, /Hardcoded (.*) detected/.exec(message)[1]]),
+    [
+      [1, 14, 'Neon API key'],
+      [2, 33, 'Neon database password'],
+      [3, 33, 'Neon database password'],
+    ],
+  );
+  assert.ok(!JSON.stringify(result.findings).includes(password));
+});
+
+test('repo/hardcoded-token leaves names that only start like a Neon key clean', async (t) => {
+  const result = await scanTree(t, {
+    'addon.c': [
+      'napi_create_function(env, name);',
+      `napi_${'a1b2c3d4'.repeat(7)}`,
+      'npg_connectionpool npg_CONNECTIONPOOL npg_12345678901234',
+      'npg_aB3dE6 my_npg_aB3dE6gH9kLm',
+      'const npg_createClient = npg_httpClient2(npg_connectionPool2);',
+      `npg_${'aB3dE6gH9kLm'}aB3dE6gH9kLm`,
+      'postgresql://owner:npg_your_password@ep-quiet-sun-a1b2c3d4.eu-central-1.aws.neon.tech/app',
+    ].join('\n'),
+  });
+  assert.deepEqual(byRule(result, 'repo/hardcoded-token'), []);
+});
+
 test('repo/hardcoded-token leaves MCP manifests to the mcp rules', async (t) => {
   const result = await scanTree(t, {
     'mcp.json': `{\n  "mcpServers": {\n    "one": {\n      "command": "node",\n      "env": { "SERVICE_TOKEN": "${TOKEN}" }\n    }\n  }\n}\n`,

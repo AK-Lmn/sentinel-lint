@@ -1153,7 +1153,8 @@ messages or evidence.
 
 Finds vendor credential shapes for AWS access key ids, GitHub tokens (classic
 and fine grained), Slack tokens, Stripe live keys, Google API keys, npm tokens,
-Anthropic and OpenAI style keys, Hugging Face tokens and PEM private key
+Anthropic and OpenAI style keys, Hugging Face tokens, Neon API keys, Neon
+database passwords (also inside a connection string) and PEM private key
 headers. A match with a word such as `example`, `placeholder` or `your_` within
 120 characters on the same line is skipped.
 
