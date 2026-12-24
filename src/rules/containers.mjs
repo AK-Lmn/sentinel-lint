@@ -536,6 +536,67 @@ const curlPipeShell = defineRule({
   },
 });
 
+const MAX_MUTABLE_BASE_FINDINGS = 100;
+const MAX_IMAGE_REF_LENGTH = 200;
+const FLOATING_BASE_TAGS = new Set(['stable', 'edge', 'nightly', 'canary']);
+
+function mutableBaseImageReason(reference, priorStages) {
+  const trimmed = String(reference).trim();
+  if (trimmed === '') return null;
+  const lower = trimmed.toLowerCase();
+  if (lower === 'scratch' || priorStages.has(lower)) return null;
+  if (/\s/.test(trimmed) || /[$]|<<|\{\{/.test(trimmed)) return null;
+  const parsed = parseImageReference(trimmed);
+  if (!parsed.valid || parsed.digest !== null) return null;
+  if (parsed.tag === null) return 'has no tag';
+  const lowerTag = parsed.tag.toLowerCase();
+  if (lowerTag === 'latest') return 'uses the latest tag';
+  if (FLOATING_BASE_TAGS.has(lowerTag)) return `uses the floating "${parsed.tag}" tag`;
+  return null;
+}
+
+const mutableBaseImage = defineRule({
+  id: 'container/mutable-base-image',
+  title: 'Dockerfile base image is not pinned to an immutable version',
+  category: 'container',
+  severity: 'warning',
+  cwe: 'CWE-1357',
+  owasp: [OWASP_INTEGRITY],
+  docsUrl: DOCS + 'containermutable-base-image',
+  rationale:
+    'A Dockerfile FROM image without a tag, on latest, or on a floating channel tag changes whenever the image publisher pushes a new build. Builds stop being reproducible and can pull unreviewed code or vulnerabilities without any change to the repository.',
+  fix: 'Pin every external FROM image to a full version tag such as node:20.11.1-bookworm-slim or, better, an immutable @sha256 digest, and update it through reviewed changes.',
+  match: isDockerfile,
+  check(ctx) {
+    const findings = [];
+    const priorStages = new Set();
+    for (const instruction of collectDockerInstructions(ctx.text)) {
+      if (instruction.instruction !== 'FROM') continue;
+      const { image, alias } = parseFromInstruction(instruction.text);
+      if (image !== null) {
+        const reason = mutableBaseImageReason(image, priorStages);
+        if (reason !== null) {
+          if (findings.length >= MAX_MUTABLE_BASE_FINDINGS) {
+            reportFindingLimit(ctx, MAX_MUTABLE_BASE_FINDINGS);
+            return findings;
+          }
+          const reference =
+            image.length > MAX_IMAGE_REF_LENGTH
+              ? `${image.slice(0, MAX_IMAGE_REF_LENGTH)}...`
+              : image;
+          findings.push({
+            line: instruction.line,
+            column: instruction.column,
+            message: `Base image "${reference}" ${reason}. Pin a full version tag such as node:20.11.1-bookworm-slim or an @sha256 digest.`,
+          });
+        }
+      }
+      if (alias !== null) priorStages.add(alias);
+    }
+    return findings;
+  },
+});
+
 const remoteAdd = defineRule({
   id: 'container/remote-add',
   title: 'Dockerfile ADD fetches a remote HTTP URL',
@@ -926,6 +987,7 @@ export const containerRules = Object.freeze([
   missingNonRootUser,
   explicitRootUser,
   curlPipeShell,
+  mutableBaseImage,
   remoteAdd,
   privilegedMode,
   hostNetwork,

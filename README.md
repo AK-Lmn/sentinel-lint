@@ -30,7 +30,7 @@ Dockerfiles, Compose files, Kubernetes manifests, Helm charts and Terraform. It
 also finds committed credentials, such as cloud keys and database passwords. It
 tells you what is wrong, where it is and how to fix it.
 
-It ships **63 security rules**, runs offline and has no runtime dependencies.
+It ships **64 security rules**, runs offline and has no runtime dependencies.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/draarivpatel-ui/sentinel-lint/main/.github/assets/demo.png" width="820" alt="sentinel-lint scanning the bundled vulnerable example and reporting one critical, two error and one warning finding">
@@ -87,7 +87,7 @@ To see findings in the Security tab of your repository, follow the
 | ---- | ----- | -------- |
 | GitHub Actions | 10 | Script injection, unpinned actions, `write-all` tokens, fork code in `pull_request_target`, self-hosted runners on PRs |
 | AI agent instructions | 4 | Hidden Unicode, remote shell installers, instructions that leak keys |
-| Containers | 10 | Root users, privileged mode, host PID/IPC, dangerous `cap_add` capabilities, mounted Docker sockets, secrets in image layers, `curl` piped to a shell |
+| Containers | 11 | Root users, privileged mode, host PID/IPC, dangerous `cap_add` capabilities, mounted Docker sockets, secrets in image layers, `curl` piped to a shell |
 | Kubernetes | 13 | Privileged containers, root users, privilege escalation, unmasked `/proc`, dangerous capabilities, seccomp turned off, host namespaces and `hostPath` volumes in manifests and Helm charts |
 | CircleCI | 1 | Orbs on `volatile`, major-only or missing versions |
 | GitLab CI | 1 | Job images with no tag or on `latest` |
@@ -98,7 +98,7 @@ To see findings in the Security tab of your repository, follow the
 | Attack chains | 1 | Weak CI combined with risky agent or MCP settings in one repository |
 
 <details>
-<summary><b>See all 63 rules</b></summary>
+<summary><b>See all 64 rules</b></summary>
 
 | Rule | Severity | Catches |
 | ---- | -------- | ------- |
@@ -119,6 +119,7 @@ To see findings in the Security tab of your repository, follow the
 | [`container/missing-non-root-user`](docs/rules.md#containermissing-non-root-user) | warning | Final image stage has no non-root `USER` |
 | [`container/explicit-root-user`](docs/rules.md#containerexplicit-root-user) | error | Final image explicitly runs as root |
 | [`container/curl-pipe-shell`](docs/rules.md#containercurl-pipe-shell) | critical | `RUN` pipes `curl` or `wget` into a shell |
+| [`container/mutable-base-image`](docs/rules.md#containermutable-base-image) | warning | Dockerfile `FROM` image without a tag, on `latest`, or on a floating channel tag |
 | [`container/remote-add`](docs/rules.md#containerremote-add) | warning | Remote `ADD` without checksum verification |
 | [`container/secret-in-layer`](docs/rules.md#containersecret-in-layer) | error | Secret left in an image layer, `ENV` or build argument |
 | [`container/privileged-mode`](docs/rules.md#containerprivileged-mode) | critical | Compose service sets `privileged: true` |

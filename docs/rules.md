@@ -481,6 +481,38 @@ A here-document is read when the `RUN` starts with it or with a shell, as in
 
 Use a pinned artifact and verify a checksum or signature before execution.
 
+## container/mutable-base-image
+
+- Severity: warning
+- CWE: CWE-1357
+- OWASP: A08:2021-Software and Data Integrity Failures
+- Files: Dockerfiles
+
+Flags every `FROM` instruction whose base image reference has no tag, uses
+`latest` (any case), or uses a floating channel tag (`stable`, `edge`,
+`nightly` or `canary`). Unpinned base images change whenever the publisher
+pushes a new build, which breaks reproducible builds and can introduce
+unreviewed changes without editing the repository.
+
+```dockerfile
+# finding
+FROM ubuntu
+FROM node:latest
+FROM debian:stable
+
+# safe
+FROM node:20.11.1-bookworm-slim
+FROM alpine@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+```
+
+Version tags, dated snapshot tags such as `stable-20240101` and images pinned
+with a valid digest (`@sha256:...`) are accepted. `FROM scratch`, references to
+earlier `AS <alias>` stages and values containing build variables such as
+`FROM $BASE` or `FROM node:${TAG}` are skipped. Default values declared in
+`ARG` (for example `ARG TAG=latest` with `FROM node:${TAG}`) are not resolved.
+Leading `FROM` flags such as `--platform=` are ignored when reading the image
+reference, and findings are capped at 100 per file.
+
 ## container/remote-add
 
 - Severity: warning
