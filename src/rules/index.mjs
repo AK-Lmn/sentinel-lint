@@ -11,6 +11,7 @@ import { containerRules } from './containers.mjs';
 import { mcpRules } from './mcp.mjs';
 import { repoRules } from './repo.mjs';
 import { supplyChainRules } from './supply-chain.mjs';
+import { terraformRules } from './terraform.mjs';
 
 export const BUILTIN_RULES = Object.freeze([
   ...actionRules,
@@ -20,7 +21,9 @@ export const BUILTIN_RULES = Object.freeze([
   ...mcpRules,
   ...repoRules,
   ...supplyChainRules,
+  ...terraformRules,
 ]);
+
 export const RULE_COUNT = BUILTIN_RULES.length;
 
 /**

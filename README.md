@@ -1,36 +1,16 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/draarivpatel-ui/sentinel-lint/main/.github/assets/logo-dark.png">
-    <img src="https://raw.githubusercontent.com/draarivpatel-ui/sentinel-lint/main/.github/assets/logo-light.png" width="460" alt="sentinel-lint">
-  </picture>
-</p>
+&#x20;\<p align="center">   \<picture>     \<source media="(prefers-color-scheme: dark)" srcset="[https://raw.githubusercontent.com/draarivpatel-ui/sentinel-lint/main/.github/assets/logo-dark.png](https://raw.githubusercontent.com/draarivpatel-ui/sentinel-lint/main/.github/assets/logo-dark.png)">     \<img src="[https://raw.githubusercontent.com/draarivpatel-ui/sentinel-lint/main/.github/assets/logo-light.png](https://raw.githubusercontent.com/draarivpatel-ui/sentinel-lint/main/.github/assets/logo-light.png)" width="460" alt="sentinel-lint">   \</picture> \</p>
 
-<p align="center">
-  <a href="https://github.com/draarivpatel-ui/sentinel-lint/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/draarivpatel-ui/sentinel-lint/ci.yml?branch=main&label=tests" alt="Test status"></a>
-  <a href="https://www.npmjs.com/package/sentinel-lint"><img src="https://img.shields.io/npm/v/sentinel-lint?color=2f6bff" alt="npm version"></a>
-  <a href="https://github.com/marketplace/actions/sentinel-lint"><img src="https://img.shields.io/badge/GitHub_Marketplace-sentinel--lint-2f6bff?logo=githubactions&logoColor=white" alt="GitHub Marketplace"></a>
-  <a href="https://securityscorecards.dev/viewer/?uri=github.com/draarivpatel-ui/sentinel-lint"><img src="https://api.securityscorecards.dev/projects/github.com/draarivpatel-ui/sentinel-lint/badge" alt="OpenSSF Scorecard"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/npm/l/sentinel-lint?color=2f6bff" alt="MIT license"></a>
-</p>
+\<p align="center">   \<a href="[https://github.com/draarivpatel-ui/sentinel-lint/actions/workflows/ci.yml](https://github.com/draarivpatel-ui/sentinel-lint/actions/workflows/ci.yml)">\<img src="[https://img.shields.io/github/actions/workflow/status/draarivpatel-ui/sentinel-lint/ci.yml?branch=main&label=tests](https://img.shields.io/github/actions/workflow/status/draarivpatel-ui/sentinel-lint/ci.yml?branch=main\&label=tests)" alt="Test status">\</a>   \<a href="[https://www.npmjs.com/package/sentinel-lint](https://www.npmjs.com/package/sentinel-lint)">\<img src="[https://img.shields.io/npm/v/sentinel-lint?color=2f6bff](https://img.shields.io/npm/v/sentinel-lint?color=2f6bff)" alt="npm version">\</a>   \<a href="[https://github.com/marketplace/actions/sentinel-lint](https://github.com/marketplace/actions/sentinel-lint)">\<img src="[https://img.shields.io/badge/GitHub_Marketplace-sentinel--lint-2f6bff?logo=githubactions&logoColor=white](https://img.shields.io/badge/GitHub_Marketplace-sentinel--lint-2f6bff?logo=githubactions\&logoColor=white)" alt="GitHub Marketplace">\</a>   \<a href="[https://securityscorecards.dev/viewer/?uri=github.com/draarivpatel-ui/sentinel-lint](https://securityscorecards.dev/viewer/?uri=github.com/draarivpatel-ui/sentinel-lint)">\<img src="[https://api.securityscorecards.dev/projects/github.com/draarivpatel-ui/sentinel-lint/badge](https://api.securityscorecards.dev/projects/github.com/draarivpatel-ui/sentinel-lint/badge)" alt="OpenSSF Scorecard">\</a>   \<a href="LICENSE">\<img src="[https://img.shields.io/npm/l/sentinel-lint?color=2f6bff](https://img.shields.io/npm/l/sentinel-lint?color=2f6bff)" alt="MIT license">\</a> \</p>
 
-<p align="center">
-  <a href="#quick-start">Quick start</a> |
-  <a href="docs/rules.md">Rules</a> |
-  <a href="docs/GITHUB_ACTION.md">GitHub Action</a> |
-  <a href="docs/configuration.md">Configuration</a> |
-  <a href="docs/plugins.md">Plugins</a> |
-  <a href="CONTRIBUTING.md">Contributing</a>
-</p>
+\<p align="center">   \<a href="#quick-start">Quick start\</a> |   \<a href="docs/rules.md">Rules\</a> |   \<a href="docs/GITHUB_ACTION.md">GitHub Action\</a> |   \<a href="docs/configuration.md">Configuration\</a> |   \<a href="docs/plugins.md">Plugins\</a> |   \<a href="CONTRIBUTING.md">Contributing\</a> \</p>
 
 sentinel-lint finds the security mistakes that hide in configuration: GitHub
 Actions workflows, MCP manifests, AI agent instruction files, Dockerfiles and
 Compose files. It tells you what is wrong, where it is and how to fix it.
 
-It ships **35 security rules**, runs offline and has no runtime dependencies.
+It ships **36 security rules**, runs offline and has no runtime dependencies.
 
-<p align="center">
-  <img src="https://raw.githubusercontent.com/draarivpatel-ui/sentinel-lint/main/.github/assets/demo.png" width="820" alt="sentinel-lint scanning the bundled vulnerable example and reporting one critical, two error and one warning finding">
-</p>
+\<p align="center">   \<img src="[https://raw.githubusercontent.com/draarivpatel-ui/sentinel-lint/main/.github/assets/demo.png](https://raw.githubusercontent.com/draarivpatel-ui/sentinel-lint/main/.github/assets/demo.png)" width="820" alt="sentinel-lint scanning the bundled vulnerable example and reporting one critical, two error and one warning finding"> \</p>
 
 ## Quick start
 
@@ -79,58 +59,59 @@ To see findings in the Security tab of your repository, follow the
 
 ## What it checks
 
-| Area | Rules | Examples |
-| ---- | ----- | -------- |
-| GitHub Actions | 7 | Script injection, unpinned actions, `write-all` tokens, fork code in `pull_request_target` |
-| AI agent instructions | 4 | Hidden Unicode, remote shell installers, instructions that leak keys |
-| Containers | 7 | Root users, privileged mode, mounted Docker sockets, `curl` piped to a shell |
-| MCP manifests | 8 | Plaintext credentials, unpinned packages, whole-disk file access |
-| Source hygiene | 6 | Committed tokens and `.env` files, `eval`, unsafe HTML, shell injection |
-| Supply chain | 2 | Risky install lifecycle scripts, git/HTTP/`file:`/shorthand dependencies in `package.json` |
-| Attack chains | 1 | Weak CI combined with risky agent or MCP settings in one repository |
+| Area                  | Rules | Examples                                                                                   |
+| --------------------- | ----- | ------------------------------------------------------------------------------------------ |
+| GitHub Actions        | 7     | Script injection, unpinned actions, `write-all` tokens, fork code in `pull_request_target` |
+| AI agent instructions | 4     | Hidden Unicode, remote shell installers, instructions that leak keys                       |
+| Containers            | 7     | Root users, privileged mode, mounted Docker sockets, `curl` piped to a shell               |
+| MCP manifests         | 8     | Plaintext credentials, unpinned packages, whole-disk file access                           |
+| Source hygiene        | 6     | Committed tokens and `.env` files, `eval`, unsafe HTML, shell injection                    |
+| Supply chain          | 2     | Risky install lifecycle scripts, git/HTTP/`file:`/shorthand dependencies in `package.json` |
+| Terraform             | 1     | S3 buckets with public ACLs or disabled public ACL blocking                                |
+| Attack chains         | 1     | Weak CI combined with risky agent or MCP settings in one repository                        |
 
-<details>
-<summary><b>See all 35 rules</b></summary>
+\<details> \<summary>\<b>See all 36 rules\</b>\</summary>
 
-| Rule | Severity | Catches |
-| ---- | -------- | ------- |
-| [`actions/script-injection`](docs/rules.md#actionsscript-injection) | critical | Untrusted context interpolated into a `run:` script |
-| [`actions/expression-dataflow`](docs/rules.md#actionsexpression-dataflow) | error | Step env derived from untrusted context expanded unsafely in shell |
-| [`actions/unpinned-action`](docs/rules.md#actionsunpinned-action) | warning | Third-party action on a mutable tag or branch |
-| [`actions/write-all-permissions`](docs/rules.md#actionswrite-all-permissions) | error | Workflow grants `write-all` token permissions |
-| [`actions/pull-request-target-checkout`](docs/rules.md#actionspull-request-target-checkout) | critical | `pull_request_target` checks out fork code |
-| [`actions/missing-permissions`](docs/rules.md#actionsmissing-permissions) | warning | Job not covered by explicit token permissions |
-| [`actions/env-file-injection`](docs/rules.md#actionsenv-file-injection) | critical | Untrusted context written to `GITHUB_ENV` or `GITHUB_PATH` |
-| [`agent/bidi-unicode-override`](docs/rules.md#agentbidi-unicode-override) | critical | Trojan Source bidirectional Unicode in agent instructions |
-| [`agent/invisible-zero-width-unicode`](docs/rules.md#agentinvisible-zero-width-unicode) | error | Zero width, BOM and tag characters in agent instructions |
-| [`agent/shell-override-instruction`](docs/rules.md#agentshell-override-instruction) | critical | Remote shell installer or security review override instructions |
-| [`agent/exfiltration-instruction`](docs/rules.md#agentexfiltration-instruction) | critical | Instructions to upload tokens, `.env` or SSH keys |
-| [`container/missing-non-root-user`](docs/rules.md#containermissing-non-root-user) | warning | Final image stage has no non-root `USER` |
-| [`container/explicit-root-user`](docs/rules.md#containerexplicit-root-user) | error | Final image explicitly runs as root |
-| [`container/curl-pipe-shell`](docs/rules.md#containercurl-pipe-shell) | critical | `RUN` pipes `curl` or `wget` into a shell |
-| [`container/remote-add`](docs/rules.md#containerremote-add) | warning | Remote `ADD` without checksum verification |
-| [`container/privileged-mode`](docs/rules.md#containerprivileged-mode) | critical | Compose service sets `privileged: true` |
-| [`container/host-network`](docs/rules.md#containerhost-network) | error | Compose service uses `network_mode: host` |
-| [`container/docker-socket-mount`](docs/rules.md#containerdocker-socket-mount) | critical | Compose service mounts `/var/run/docker.sock` |
-| [`mcp/plaintext-secret`](docs/rules.md#mcpplaintext-secret) | critical | Literal credential in an MCP manifest |
-| [`mcp/cross-server-toxic-flow`](docs/rules.md#mcpcross-server-toxic-flow) | error | External content MCP server shares a client with an unmitigated privileged server |
-| [`mcp/unpinned-npx-package`](docs/rules.md#mcpunpinned-npx-package) | warning | `npx` package without an exact version |
-| [`mcp/shell-metacharacter-arg`](docs/rules.md#mcpshell-metacharacter-arg) | error | Server argument a shell would interpret |
-| [`mcp/shell-command-wrapper`](docs/rules.md#mcpshell-command-wrapper) | error | Server command launches a shell instead of a program |
-| [`mcp/broad-filesystem-root`](docs/rules.md#mcpbroad-filesystem-root) | error | Filesystem server rooted at `/` or `~` |
-| [`mcp/insecure-remote-url`](docs/rules.md#mcpinsecure-remote-url) | error | Remote MCP endpoint over plain HTTP |
-| [`mcp/invalid-config`](docs/rules.md#mcpinvalid-config) | warning | Manifest that is not valid JSON |
-| [`chain/ci-to-agent-escalation`](docs/rules.md#chainci-to-agent-escalation) | critical | Correlated CI evidence with either agent or MCP evidence across the same repository |
-| [`repo/hardcoded-token`](docs/rules.md#repohardcoded-token) | critical | Vendor credential shape committed to source |
-| [`repo/dangerous-eval`](docs/rules.md#repodangerous-eval) | error | `eval` and `new Function` sinks |
-| [`repo/dangerous-html-sink`](docs/rules.md#repodangerous-html-sink) | error | `innerHTML`, `document.write`, `dangerouslySetInnerHTML` |
-| [`repo/child-process-injection`](docs/rules.md#repochild-process-injection) | error | `exec` command built from interpolated data |
-| [`repo/missing-security-policy`](docs/rules.md#repomissing-security-policy) | warning | No `SECURITY.md` disclosure policy |
-| [`repo/committed-dotenv`](docs/rules.md#repocommitted-dotenv) | warning | Dotenv file containing non-placeholder values |
-| [`supply-chain/lifecycle-script`](docs/rules.md#supply-chainlifecycle-script) | error | Install lifecycle script runs risky command |
-| [`supply-chain/git-url-dependency`](docs/rules.md#supply-chaingit-url-dependency) | warning | Dependency resolved from a git URL, HTTP tarball, `file:` path or GitHub shorthand |
+| Rule                                                                                        | Severity | Catches                                                                             |
+| ------------------------------------------------------------------------------------------- | -------- | ----------------------------------------------------------------------------------- |
+| [`actions/script-injection`](docs/rules.md#actionsscript-injection)                         | critical | Untrusted context interpolated into a `run:` script                                 |
+| [`actions/expression-dataflow`](docs/rules.md#actionsexpression-dataflow)                   | error    | Step env derived from untrusted context expanded unsafely in shell                  |
+| [`actions/unpinned-action`](docs/rules.md#actionsunpinned-action)                           | warning  | Third-party action on a mutable tag or branch                                       |
+| [`actions/write-all-permissions`](docs/rules.md#actionswrite-all-permissions)               | error    | Workflow grants `write-all` token permissions                                       |
+| [`actions/pull-request-target-checkout`](docs/rules.md#actionspull-request-target-checkout) | critical | `pull_request_target` checks out fork code                                          |
+| [`actions/missing-permissions`](docs/rules.md#actionsmissing-permissions)                   | warning  | Job not covered by explicit token permissions                                       |
+| [`actions/env-file-injection`](docs/rules.md#actionsenv-file-injection)                     | critical | Untrusted context written to `GITHUB_ENV` or `GITHUB_PATH`                          |
+| [`agent/bidi-unicode-override`](docs/rules.md#agentbidi-unicode-override)                   | critical | Trojan Source bidirectional Unicode in agent instructions                           |
+| [`agent/invisible-zero-width-unicode`](docs/rules.md#agentinvisible-zero-width-unicode)     | error    | Zero width, BOM and tag characters in agent instructions                            |
+| [`agent/shell-override-instruction`](docs/rules.md#agentshell-override-instruction)         | critical | Remote shell installer or security review override instructions                     |
+| [`agent/exfiltration-instruction`](docs/rules.md#agentexfiltration-instruction)             | critical | Instructions to upload tokens, `.env` or SSH keys                                   |
+| [`container/missing-non-root-user`](docs/rules.md#containermissing-non-root-user)           | warning  | Final image stage has no non-root `USER`                                            |
+| [`container/explicit-root-user`](docs/rules.md#containerexplicit-root-user)                 | error    | Final image explicitly runs as root                                                 |
+| [`container/curl-pipe-shell`](docs/rules.md#containercurl-pipe-shell)                       | critical | `RUN` pipes `curl` or `wget` into a shell                                           |
+| [`container/remote-add`](docs/rules.md#containerremote-add)                                 | warning  | Remote `ADD` without checksum verification                                          |
+| [`container/privileged-mode`](docs/rules.md#containerprivileged-mode)                       | critical | Compose service sets `privileged: true`                                             |
+| [`container/host-network`](docs/rules.md#containerhost-network)                             | error    | Compose service uses `network_mode: host`                                           |
+| [`container/docker-socket-mount`](docs/rules.md#containerdocker-socket-mount)               | critical | Compose service mounts `/var/run/docker.sock`                                       |
+| [`mcp/plaintext-secret`](docs/rules.md#mcpplaintext-secret)                                 | critical | Literal credential in an MCP manifest                                               |
+| [`mcp/cross-server-toxic-flow`](docs/rules.md#mcpcross-server-toxic-flow)                   | error    | External content MCP server shares a client with an unmitigated privileged server   |
+| [`mcp/unpinned-npx-package`](docs/rules.md#mcpunpinned-npx-package)                         | warning  | `npx` package without an exact version                                              |
+| [`mcp/shell-metacharacter-arg`](docs/rules.md#mcpshell-metacharacter-arg)                   | error    | Server argument a shell would interpret                                             |
+| [`mcp/shell-command-wrapper`](docs/rules.md#mcpshell-command-wrapper)                       | error    | Server command launches a shell instead of a program                                |
+| [`mcp/broad-filesystem-root`](docs/rules.md#mcpbroad-filesystem-root)                       | error    | Filesystem server rooted at `/` or `~`                                              |
+| [`mcp/insecure-remote-url`](docs/rules.md#mcpinsecure-remote-url)                           | error    | Remote MCP endpoint over plain HTTP                                                 |
+| [`mcp/invalid-config`](docs/rules.md#mcpinvalid-config)                                     | warning  | Manifest that is not valid JSON                                                     |
+| [`chain/ci-to-agent-escalation`](docs/rules.md#chainci-to-agent-escalation)                 | critical | Correlated CI evidence with either agent or MCP evidence across the same repository |
+| [`repo/hardcoded-token`](docs/rules.md#repohardcoded-token)                                 | critical | Vendor credential shape committed to source                                         |
+| [`repo/dangerous-eval`](docs/rules.md#repodangerous-eval)                                   | error    | `eval` and `new Function` sinks                                                     |
+| [`repo/dangerous-html-sink`](docs/rules.md#repodangerous-html-sink)                         | error    | `innerHTML`, `document.write`, `dangerouslySetInnerHTML`                            |
+| [`repo/child-process-injection`](docs/rules.md#repochild-process-injection)                 | error    | `exec` command built from interpolated data                                         |
+| [`repo/missing-security-policy`](docs/rules.md#repomissing-security-policy)                 | warning  | No `SECURITY.md` disclosure policy                                                  |
+| [`repo/committed-dotenv`](docs/rules.md#repocommitted-dotenv)                               | warning  | Dotenv file containing non-placeholder values                                       |
+| [`supply-chain/lifecycle-script`](docs/rules.md#supply-chainlifecycle-script)               | error    | Install lifecycle script runs risky command                                         |
+| [`supply-chain/git-url-dependency`](docs/rules.md#supply-chaingit-url-dependency)           | warning  | Dependency resolved from a git URL, HTTP tarball, `file:` path or GitHub shorthand  |
+| [`terraform/public-bucket-acl`](docs/rules.md#terraformpublic-bucket-acl)                   | critical | S3 bucket ACL grants public access or public ACL blocking is disabled               |
 
-</details>
+\</details>
 
 Every rule is documented with examples and fixes in [docs/rules.md](docs/rules.md).
 

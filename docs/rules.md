@@ -699,6 +699,36 @@ instead of a registry semver version.
 Pin an exact registry version backed by a lockfile with integrity hashes so
 upstream branch or tarball changes cannot alter builds silently.
 
+## terraform/public-bucket-acl
+
+Severity: `critical` | CWE: CWE-732 | Applies to: `**/*.tf`
+
+Flags Terraform S3 bucket ACLs set to `public-read`, `public-read-write` or
+`website`. It also flags `aws_s3_bucket_public_access_block` resources that
+set `block_public_acls = false`, disabling the protection against public ACLs.
+
+```hcl
+# finding: public bucket ACL
+resource "aws_s3_bucket" "example" {
+  acl = "public-read"
+}
+
+# finding: public ACL blocking disabled
+resource "aws_s3_bucket_public_access_block" "example" {
+  bucket = "example"
+  block_public_acls = false
+}
+
+# safe: public ACL blocking enabled
+resource "aws_s3_bucket_public_access_block" "example" {
+  bucket = "example"
+  block_public_acls = true
+}
+```
+
+Remove public ACLs and enable S3 Block Public Access. Keep buckets private and
+grant access only through explicitly authorized policies.
+
 ## Adding a rule
 
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for the contract and
