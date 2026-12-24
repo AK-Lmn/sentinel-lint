@@ -7,6 +7,7 @@ import {
   isDockerSocketVolumeLine,
   isDockerfile,
 } from '../src/rules/containers.mjs';
+import { securitySurface } from '../src/surfaces.mjs';
 
 function dockerScan(t, text, name = 'Dockerfile') {
   return scanTree(t, { [name]: `${text}\n` });
@@ -34,6 +35,77 @@ test('isDockerfile accepts a .dockerfile suffix case insensitively', () => {
 
 test('isDockerfile rejects an ordinary source file', () => {
   assert.equal(isDockerfile({ name: 'docker-setup.sh' }), false);
+});
+
+test('isDockerfile rejects a lower case dockerfile.* name with a source code extension', () => {
+  for (const extension of ['py', 'pyi', 'js', 'mjs', 'cjs', 'jsx', 'ts', 'mts', 'cts', 'tsx', 'go', 'rb', 'rs', 'java', 'kt', 'php', 'cs', 'sh']) {
+    assert.equal(isDockerfile({ name: `dockerfile.${extension}` }), false, extension);
+  }
+});
+
+test('isDockerfile judges a dockerfile.* name by its last extension', () => {
+  assert.equal(isDockerfile({ name: 'dockerfile.test.ts' }), false);
+  assert.equal(isDockerfile({ name: 'dockerfile.prod.py' }), false);
+  assert.equal(isDockerfile({ name: 'dockerfile.py.prod' }), true);
+});
+
+test('isDockerfile keeps a capital D name with a source code extension as a Dockerfile', () => {
+  for (const name of ['Dockerfile.go', 'Dockerfile.py', 'Dockerfile.sh', 'Dockerfile.ts']) {
+    assert.equal(isDockerfile({ name }), true, name);
+  }
+});
+
+test('isDockerfile matches source code extensions in lower case only', () => {
+  assert.equal(isDockerfile({ name: 'DOCKERFILE.py' }), true);
+  assert.equal(isDockerfile({ name: 'dockerfile.PY' }), true);
+});
+
+test('isDockerfile rejects a dockerfile.* name ending in .md in any case', () => {
+  for (const name of ['dockerfile.md', 'Dockerfile.md', 'DOCKERFILE.MD', 'Dockerfile.Md']) {
+    assert.equal(isDockerfile({ name }), false, name);
+  }
+});
+
+test('isDockerfile keeps the other dockerfile.* names and the plain names as Dockerfiles', () => {
+  for (const name of [
+    'Dockerfile',
+    'dockerfile',
+    'DOCKERFILE',
+    'Dockerfile.prod',
+    'dockerfile.prod',
+    'Dockerfile.dev',
+    'Web.Dockerfile',
+    'web.dockerfile',
+    'dockerfile.dockerfile',
+    'dockerfile.md.dockerfile',
+    'dockerfile.py.prod',
+  ]) {
+    assert.equal(isDockerfile({ name }), true, name);
+  }
+  assert.equal(isDockerfile({}), false);
+});
+
+test('the scanner and the container rules agree on what a Dockerfile is', () => {
+  for (const name of [
+    'Dockerfile', 'dockerfile', 'Dockerfile.prod', 'Dockerfile.dev', 'Dockerfile.go', 'Web.Dockerfile',
+    'dockerfile.py', 'dockerfile.test.ts', 'Dockerfile.md', 'docker-setup.sh',
+  ]) {
+    const surface = isDockerfile({ name }) ? 'container' : null;
+    assert.equal(securitySurface(name), surface, name);
+    assert.equal(securitySurface(`src/${name}`), surface, name);
+  }
+});
+
+test('container rules skip src/dockerfile.py but still scan Dockerfile.go', async (t) => {
+  const result = await scanTree(t, {
+    'src/dockerfile.py': 'from pathlib import Path\n',
+    'Dockerfile.go': 'FROM debian\n',
+  });
+  const containerFindings = result.findings.filter((finding) => finding.ruleId.startsWith('container/'));
+  assert.equal(containerFindings.filter((finding) => finding.file === 'src/dockerfile.py').length, 0);
+  const mutable = byRule(result, 'container/mutable-base-image');
+  assert.equal(mutable.length, 1);
+  assert.equal(mutable[0].file, 'Dockerfile.go');
 });
 
 test('isComposeFile accepts compose.yml and docker-compose.yaml', () => {
@@ -1034,4 +1106,90 @@ test('container/mutable-base-image caps findings at 100 and reports finding-limi
   const result = await dockerScan(t, stages.join('\n'));
   assert.equal(byRule(result, MUTABLE_BASE_RULE).length, 100);
   assert.ok(result.diagnostics.some((entry) => entry.code === 'finding-limit'));
+});
+
+test('container/compose-apparmor-unconfined flags apparmor:unconfined in security_opt', async (t) => {
+  const result = await composeScan(t, composeService(['    security_opt:', '      - apparmor:unconfined']));
+  const found = byRule(result, 'container/compose-apparmor-unconfined');
+  assert.equal(found.length, 1);
+  assert.equal(found[0].line, 5);
+  assert.equal(found[0].severity, 'error');
+  assert.equal(found[0].cwe, 'CWE-250');
+  assert.match(found[0].message, /apparmor:unconfined/);
+});
+
+test('container/compose-apparmor-unconfined handles quoted, flow and case-insensitive forms', async (t) => {
+  const result = await composeScan(
+    t,
+    composeService(['    security_opt: ["apparmor:unconfined", \'APPARMOR=UNCONFINED\', apparmor:UNCONFINED]']),
+  );
+  const found = byRule(result, 'container/compose-apparmor-unconfined');
+  assert.equal(found.length, 3);
+  for (const entry of found) {
+    assert.equal(entry.line, 4);
+    assert.equal(entry.severity, 'error');
+  }
+});
+
+test('container/compose-apparmor-unconfined ignores safe security_opt values and comments', async (t) => {
+  const result = await composeScan(
+    t,
+    composeService([
+      '    security_opt:',
+      '      - no-new-privileges:true',
+      '      - apparmor:docker-default',
+      '      # - apparmor:unconfined',
+      '      - "seccomp:unconfined" # apparmor:unconfined',
+    ]),
+  );
+  assert.equal(byRule(result, 'container/compose-apparmor-unconfined').length, 0);
+});
+
+test('container/compose-apparmor-unconfined ignores non-compose YAML files', async (t) => {
+  const result = await scanTree(t, {
+    'config.yml': 'services:\n  app:\n    security_opt:\n      - apparmor:unconfined\n',
+  });
+  assert.equal(byRule(result, 'container/compose-apparmor-unconfined').length, 0);
+});
+
+test('container/compose-apparmor-unconfined follows merge keys and honors service overrides', async (t) => {
+  const merged = await composeScan(
+    t,
+    [
+      'x-base: &base',
+      '  security_opt:',
+      '    - apparmor:unconfined',
+      'services:',
+      '  app:',
+      '    <<: *base',
+      '    image: example/app:1.0.0',
+    ].join('\n'),
+  );
+  const mergedFindings = byRule(merged, 'container/compose-apparmor-unconfined');
+  assert.equal(mergedFindings.length, 1);
+  assert.equal(mergedFindings[0].line, 3);
+
+  const overridden = await composeScan(
+    t,
+    [
+      'x-base: &base',
+      '  security_opt:',
+      '    - apparmor:unconfined',
+      'services:',
+      '  app:',
+      '    <<: *base',
+      '    image: example/app:1.0.0',
+      '    security_opt:',
+      '      - no-new-privileges:true',
+    ].join('\n'),
+  );
+  assert.equal(byRule(overridden, 'container/compose-apparmor-unconfined').length, 0);
+});
+
+test('container/compose-apparmor-unconfined reads the default of a Compose variable', async (t) => {
+  const result = await composeScan(
+    t,
+    composeService(['    security_opt:', "      - '${APPARMOR:-apparmor:unconfined}'", "      - '${PROFILE:-apparmor:docker-default}'"]),
+  );
+  assert.deepEqual(byRule(result, 'container/compose-apparmor-unconfined').map((entry) => entry.line), [5]);
 });

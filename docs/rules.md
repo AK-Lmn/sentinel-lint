@@ -419,6 +419,11 @@ Protective warnings that tell the reader never to run the command are ignored.
 - OWASP: A05:2021-Security Misconfiguration
 - Files: `Dockerfile`, `Dockerfile.*` and `*.dockerfile`
 
+`Dockerfile.md` is documentation and is not read, in upper or lower case. A
+name with a common source code extension, such as `dockerfile.py` or
+`dockerfile.test.ts`, is not read either when it starts in lower case.
+`Dockerfile.go` is still read as a Dockerfile.
+
 Flags a final image stage with no effective `USER` instruction. A variable such
 as `USER ${APP_USER}` counts as an explicit decision because the scanner cannot
 evaluate build arguments. A final `FROM base` does not inherit `USER` evidence
@@ -661,6 +666,33 @@ under `environment` or other settings stay clean. Sharing the host PID or
 IPC namespace removes process or shared-memory isolation between the container
 and the host. Remove both settings or scope IPC to `ipc: shareable` or a named
 service instead.
+
+## container/compose-apparmor-unconfined
+
+- Severity: error
+- CWE: CWE-250
+- OWASP: A05:2021-Security Misconfiguration
+- Files: Compose YAML files
+
+Flags `security_opt` entries that disable AppArmor confinement, such as
+`apparmor:unconfined` or `apparmor=unconfined`. Quoted and unquoted values,
+inline flow lists, YAML aliases, `<<` merge keys and Compose
+`${VAR:-default}` expressions are recognized, and matches are case-insensitive.
+
+```yaml
+services:
+  app:
+    image: example/app:1.0.0
+    security_opt:
+      - no-new-privileges:true    # clean
+      - apparmor:docker-default   # clean
+      - apparmor:unconfined       # finding
+```
+
+Remove the unconfined entry and use the default profile or an approved named
+profile such as `apparmor:docker-default`. A service's own `security_opt`
+overrides a merged `<<` key. Comments and other `security_opt` values stay
+clean.
 
 ## k8s/privileged-container
 
