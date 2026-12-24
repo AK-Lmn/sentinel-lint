@@ -622,9 +622,17 @@ const tlsRejectUnauthorizedFalse = defineRule({
   },
 });
 
-// A subprocess call up to its bracket, any other bracket, or shell=True.
+// One pass over a Python file: its subprocess imports, every call opening,
+// any other bracket, or shell=True. Import names are read from the masked
+// text, so an import in a comment or string does not count, and a bracketed
+// import may run over several lines. An import from another module is
+// consumed whole so its names are never read as a plain `import`.
 const PYTHON_CALL_PART_RE =
-  /(?<![\w.])subprocess\s*\.\s*(?:run|Popen|call|check_call|check_output)\s*\(|[()]|(?<![\w.])shell\s*=\s*True\b/g;
+  /(?<![\w.])(?:from\s+subprocess\s+import\s+(?:\((?<fromBracket>[^()]*)\)|(?<fromLine>(?:[^\n;\\]|\\(?:\r?\n|.))*))|from\s+(?:[A-Za-z_][\w.]*|\.+[A-Za-z_][\w.]*|\.+)\s+import\s+(?:\([^()]*\)|(?:[^\n;\\]|\\(?:\r?\n|.))*)|import\s+(?<imports>(?:[^\n;\\]|\\(?:\r?\n|.))*)|(?<name>[A-Za-z_]\w*)\s*(?:\.\s*(?<attribute>[A-Za-z_]\w*)\s*)?\()|[()]|(?<![\w.])shell\s*=\s*True\b/g;
+
+const SUBPROCESS_FUNCTIONS = new Set(['run', 'Popen', 'call', 'check_call', 'check_output']);
+const PYTHON_IMPORT_NAME_RE = /^([A-Za-z_]\w*|\*)(?:\s+as\s+([A-Za-z_]\w*))?$/;
+const PYTHON_MODULE_NAME_RE = /^([A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*)(?:\s+as\s+([A-Za-z_]\w*))?$/;
 
 /**
  * Blank out Python comments and string literal contents while preserving
@@ -682,15 +690,53 @@ function maskPythonSource(text) {
 
 /** Where a subprocess call starts that has shell=True as an argument of its own, not of a call inside it. */
 function shellTrueCalls(masked) {
-  const calls = new Set();
+  // `subprocess.run(...)` is reported with or without its import, as before.
+  const moduleNames = new Set(['subprocess']);
+  const functionNames = new Set();
+  const candidates = new Map();
   const open = [];
-  for (const { 0: part, index } of masked.matchAll(PYTHON_CALL_PART_RE)) {
-    if (part === ')') open.pop();
-    else if (part === '(') open.push(-1);
-    else if (part.endsWith('(')) open.push(index);
-    else if ((open.at(-1) ?? -1) !== -1) calls.add(open.at(-1));
+  for (const match of masked.matchAll(PYTHON_CALL_PART_RE)) {
+    const { fromBracket, fromLine, imports, name, attribute } = match.groups;
+    if (fromBracket !== undefined || fromLine !== undefined) {
+      for (const entry of (fromBracket ?? fromLine).replace(/\\\r?\n/g, ' ').split(',')) {
+        const imported = PYTHON_IMPORT_NAME_RE.exec(entry.trim());
+        if (!imported) continue;
+        if (imported[1] === '*') {
+          for (const fn of SUBPROCESS_FUNCTIONS) functionNames.add(fn);
+        } else if (SUBPROCESS_FUNCTIONS.has(imported[1])) {
+          functionNames.add(imported[2] ?? imported[1]);
+        }
+      }
+    } else if (imports !== undefined) {
+      for (const entry of imports.replace(/\\\r?\n/g, ' ').split(',')) {
+        const imported = PYTHON_MODULE_NAME_RE.exec(entry.trim());
+        if (!imported) continue;
+        const module = imported[1].replace(/\s+/g, '');
+        if (module === 'subprocess') moduleNames.add(imported[2] ?? 'subprocess');
+        else if (!imported[2] && module.startsWith('subprocess.')) moduleNames.add('subprocess');
+      }
+    } else if (name !== undefined) {
+      open.push({ index: match.index, name, attribute });
+    } else if (match[0] === '(') {
+      open.push(null);
+    } else if (match[0] === ')') {
+      open.pop();
+    } else if (match[0].startsWith('shell')) {
+      // shell=True belongs to the innermost open call, if there is one. The
+      // call is only a candidate until the imports of the whole file are
+      // known, which they are once this single pass ends.
+      const call = open.at(-1);
+      if (call) candidates.set(call.index, call);
+    }
   }
-  return [...calls].sort((left, right) => left - right);
+  return [...candidates.values()]
+    .filter(({ name, attribute }) =>
+      attribute === undefined
+        ? functionNames.has(name)
+        : moduleNames.has(name) && SUBPROCESS_FUNCTIONS.has(attribute)
+    )
+    .map(({ index }) => index)
+    .sort((left, right) => left - right);
 }
 
 const pythonSubprocessShellTrue = defineRule({

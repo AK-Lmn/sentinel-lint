@@ -92,28 +92,13 @@ of the YAML around it, including `env.NAME` with an untrusted value.
 Tracks only one bounded dataflow shape: an untrusted GitHub expression assigned
 in a step `env:` mapping and then used in the same step's POSIX-like `run:`
 script. Safe double-quoted `"$NAME"` data uses are accepted. Unquoted expansion,
-command-position use, `eval`, `source`, `trap` and shell `-c` consumers are
-reported, including simple copies such as `COPY="$TAINTED"`, `COPY+=`,
-`printf -v`, `${COPY:=...}` and `set --`. The script in `trap '...'` is read
-with the values that stand in front of it. So is a command that prints the text
-for a shell to run, as in `echo "$NAME" | bash`, `eval "$(echo "$NAME")"` and
-`bash <(echo "$NAME")`. Text quoted with `printf %q` or `@sh` of `jq` is
-accepted there.
-
-In `(( ))`, `$(( ))` and `let`, bash also reads a bare `NAME` and runs a command
-in a subscript of its value. That is reported, unless a program made the value.
-
-A digit test such as `[[ $NAME =~ ^[0-9]+$ ]]` makes the value a number only
-where it guards the use: behind `test || exit 1`, `test || return` in a function
-or `test || { ...; exit 1; }` in the same block, behind `test &&`, in the branch
-of an `if` that the test chooses, and after an `if` whose other branch ends in
-`exit` or `return`. A test with any other form around it changes nothing, and
-neither does one whose name can be written again before the use.
+command-position use, `eval`, `source` and shell `-c` consumers are reported,
+including simple copies such as `COPY="$TAINTED"`.
 
 The rule is deliberately deterministic and intra-step. It does not model job or
 workflow env propagation, step or job outputs, matrix, artifact or cache
 handoff, composite input propagation, PowerShell or cmd parsing, the full shell
-grammar or control flow, the arguments of functions, or cross-step file dataflow. Direct
+grammar or control flow, command output, or cross-step file dataflow. Direct
 untrusted `${{ ... }}` interpolation in `run:` remains owned by
 `actions/script-injection` and is not double-counted here. If a here-document
 ending is shell dependent, the scan is marked incomplete instead of choosing one
@@ -397,9 +382,8 @@ it, such as `"Authorization: Bearer $TOKEN"`. A file, a command or a second
 variable in the header is reported. So are `GITHUB_TOKEN`, `GH_TOKEN`,
 `NPM_TOKEN` and `AWS_SECRET_ACCESS_KEY` in an upload to a host that is written
 out and does not belong to GitHub, npm or AWS, or when the command cannot be
-read to its end, has an option for a proxy or a config file, such as `--proxy`
-or `--config`, or stands behind a variable such as `https_proxy`. A request
-whose answer a shell runs, as in `bash -c "$(curl ...)"`, is no ordinary one. For a GitHub Enterprise Server, suppress the finding with a reason
+read to its end or has an option for a proxy or a config file, such as `--proxy`
+or `--config`. For a GitHub Enterprise Server, suppress the finding with a reason
 or keep its address in a variable.
 Protective warnings that tell the reader never to run the command are ignored.
 
@@ -657,8 +641,7 @@ is not reported, because Kubernetes rejects it. The rule does not render Helm te
 Reports `hostNetwork: true`, `hostPID: true` and `hostIPC: true` in a pod spec,
 one finding for each. The pod spec is located by `kind`: `Pod`, `PodTemplate`,
 `Deployment`, `StatefulSet`, `DaemonSet`, `ReplicaSet`,
-`ReplicationController`, `Job` and `CronJob`, also as items of a `List` or of a
-typed list such as `PodList`.
+`ReplicationController`, `Job` and `CronJob`, also as items of a `List`.
 
 ```yaml
 # finding
@@ -696,7 +679,8 @@ other's processes, send signals when permitted and inspect information under
 - Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
 
 Reports explicit `allowPrivilegeEscalation: true` in a container `securityContext`
-for the same kinds and lists as `k8s/host-network-enabled`. Covers `containers`, `initContainers` and
+for `Pod`, `Deployment`, `DaemonSet`, `StatefulSet`, `Job` and `CronJob`,
+including items of a `List`. Covers `containers`, `initContainers` and
 `ephemeralContainers`. Set the value to `false` to prevent child processes from
 gaining privileges through setuid binaries or file capabilities.
 
@@ -721,8 +705,8 @@ reported. The rule reports at most 100 findings per file.
 - CWE: CWE-250
 
 Flags explicit `runAsUser: 0` and `runAsNonRoot: false` in pod and
-container `securityContext` mappings for the same kinds and lists as
-`k8s/host-network-enabled`. Regular, init and ephemeral containers
+container `securityContext` mappings for Pod, Deployment, DaemonSet,
+StatefulSet, Job and CronJob manifests. Regular, init and ephemeral containers
 are included. Scans YAML under `k8s/`, `manifests/`, `deploy/` and `charts/`.
 
 Set `runAsNonRoot: true` and choose a nonzero `runAsUser`, for example:
@@ -751,10 +735,9 @@ aliases and `<<` merge keys, and does not render Helm templates.
 - CWE: CWE-250
 - Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
 
-Reports a `hostPath` volume in the pod `volumes` of a `Pod`, `PodTemplate`,
-`Deployment`, `StatefulSet`, `DaemonSet`, `ReplicaSet`, `ReplicationController`,
-`Job` or `CronJob`, also as items of a `List` or of a typed list such as
-`PodList`. The finding points to the `path` key. Through such a volume a compromised workload can
+Reports a `hostPath` volume in the pod `volumes` of a `Pod`, `Deployment`,
+`DaemonSet`, `StatefulSet`, `Job` or `CronJob`, including items of a `List`. The
+finding points to the `path` key. Through such a volume a compromised workload can
 read files of the node, and with a writable mount it can take over the node.
 
 ```yaml
@@ -789,8 +772,8 @@ at most 100 findings per file.
 Reports each of these capabilities in `securityContext.capabilities.add` of a
 container: `ALL`, `SYS_ADMIN`, `NET_ADMIN`, `SYS_PTRACE`, `SYS_MODULE` and
 `DAC_OVERRIDE`. Lower case names and a `CAP_` prefix are recognized. Covers
-`containers`, `initContainers` and `ephemeralContainers` of the same kinds as
-`k8s/host-path-volume`.
+`containers`, `initContainers` and `ephemeralContainers` of `Pod`, `Deployment`,
+`DaemonSet`, `StatefulSet`, `Job` and `CronJob`, including items of a `List`.
 
 ```yaml
 kind: Pod
@@ -811,17 +794,6 @@ written in any YAML form: block, flow, JSON, an alias or a `<<` merge key. Helm
 templates are not rendered, so a templated name is not reported. The rule reports at
 most 100 findings per file.
 
-## k8s/seccomp-profile-unconfined
-
-- Severity: error
-- CWE: CWE-250
-- Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
-
-Reports `securityContext.seccompProfile.type: Unconfined` on Pods and workload
-templates, including regular, init and ephemeral containers. This setting
-disables system call filtering. Use `RuntimeDefault` or use `Localhost` with
-an approved profile.
-
 ## k8s/proc-mount-unmasked
 
 - Severity: error
@@ -835,21 +807,6 @@ Flags `procMount: Unmasked` inside `securityContext` on `containers`,
 `List`). Disabling the default `/proc` mask exposes sensitive kernel and host
 procfs paths to processes in the container. Set `procMount: Default` or remove
 the field. Comments, annotations and `procMount: Default` stay clean.
-
-## k8s/automount-service-account-token
-
-- Severity: warning
-- CWE: CWE-250
-- OWASP: A05:2021-Security Misconfiguration
-- Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
-
-Flags `automountServiceAccountToken: true` in the pod spec of a `Pod`,
-`PodTemplate`, `Deployment`, `StatefulSet`, `DaemonSet`, `ReplicaSet`,
-`ReplicationController`, `Job` or `CronJob`, including items of a `List`. Every
-container of the pod can then read a token for the Kubernetes API. Set the field
-to `false`. If the workload calls the API, give it its own service account with
-narrow roles and ignore the finding with a reason. `false`, a missing field and
-the same field on a `ServiceAccount` stay clean.
 
 ## circleci/mutable-orb
 
@@ -875,40 +832,6 @@ A `major.minor` version such as `@5.2` is not reported, and neither are `dev:`
 versions or references built from `<< ... >>` parameters. Inline orbs are not
 references, and the `orbs:` they declare themselves are not read. The mapping can
 be written in any YAML form, also through an alias or a `<<` merge key.
-
-## gitlab/mutable-image-tag
-
-- Severity: warning
-- CWE: CWE-1357
-- Files: `.gitlab-ci.yml`, `.gitlab/ci/*.yml`
-
-Reports an `image:` entry in a GitLab CI configuration whose reference has no
-tag or uses the `latest` tag. A new image build can then change what the
-pipeline runs without any change to the repository.
-
-```yaml
-# finding
-test:
-  image: node:latest
-
-# safe
-test:
-  image: node:20.11.1
-```
-
-Version tags such as `node:20.11.1` and
-`registry.example.com:5000/ns/app:20` are not reported, and neither are
-`@sha256:` digest references, including a `latest` tag pinned by a digest. Only
-`.yml` files are read, not `.yaml`. GitLab reads an image in three places only:
-at the top level, under `default:`, and directly under a job. An `image:` key
-elsewhere, such as under `variables:`, `include:`, `spec:` or `workflow:`, is
-not a job image and is not read. `services:` images are not checked.
-
-The rule reads the `image:` mapping form with a `name:` key, in block or flow
-style. Aliases and `<<` merge keys are followed to the value they name.
-Variables such as `$IMAGE` and `!reference` values are not resolved, and
-references that are not valid image names are not reported. Findings point at
-the `image` key, or at the `name` key inside an image mapping.
 
 ## mcp/cross-server-toxic-flow
 
@@ -1224,9 +1147,12 @@ self-signed certificates, configure the trusted CA certificate with
 - Files: `**/*.py`
 
 Flags Python calls to `subprocess.run`, `subprocess.Popen`, `subprocess.call`,
-`subprocess.check_call` and `subprocess.check_output` that pass `shell=True`.
-Comments and string literals are masked so documentation or examples mentioning
-`shell=True` do not trigger findings.
+`subprocess.check_call` and `subprocess.check_output` that pass `shell=True`,
+including under an imported name such as `from subprocess import run`,
+`from subprocess import Popen as P` or `import subprocess as sp`. A bare
+`run(...)` with no such import is not reported. Comments and string literals
+are masked so documentation or examples mentioning `shell=True`, or an import
+in a comment or string, do not trigger findings.
 
 Invoking a system shell with `shell=True` enables OS command injection if any
 part of the command comes from untrusted input.
