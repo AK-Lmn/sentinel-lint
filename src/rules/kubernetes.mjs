@@ -61,7 +61,7 @@ function helmActionEnd(text, open) {
   return -1;
 }
 
-/** True when only whitespace, a key that awaits a value, or a comment is left. */
+/** True when only whitespace or a comment is left. */
 function blankHelmLine(text) {
   let hash = -1;
   for (let index = 0; index < text.length; index += 1) {
@@ -71,7 +71,7 @@ function blankHelmLine(text) {
     }
   }
   const structural = hash === -1 ? text : text.slice(0, hash);
-  return /^[ \t]*$/.test(structural) || /^[ \t]*\S[^:\n]*:[ \t]*$/.test(structural);
+  return /^[ \t]*$/.test(structural);
 }
 
 /**

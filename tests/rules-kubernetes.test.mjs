@@ -524,6 +524,7 @@ test('Kubernetes rules read settings after every Helm action form of the review'
     [['{{- if .Values.sc }}{{- toYaml .Values.sc | nindent 6 }}{{- end }}']],
     [['{{- end }}{{- end }}']],
     [['{{ .a }}{{ .b }}']],
+    [['{{- if .Values.p }}priorityClassName: {{ .Values.p }}{{- end }}']],
     [['{{- if eq .Values.k "}}" }}']],
     [[String.raw`{{- fail "a \"}} b" }}`]],
     [['{{/* a {{ x }} b */}}']],
