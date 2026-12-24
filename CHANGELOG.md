@@ -7,6 +7,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 ### Added
 
 - Added `--fix`, which repairs `actions/script-injection` findings by moving the expression into `env:` and using a quoted variable, and `--fix-dry-run`, which prints the change as a diff and writes nothing. Cases that are not clear are skipped and listed with a reason. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#100](https://github.com/draarivpatel-ui/sentinel-lint/pull/100).
+- Added `container/compose-apparmor-unconfined`, which reports a Compose service that turns AppArmor off with `security_opt`. Contributed by [@musaaak](https://github.com/musaaak) in [#132](https://github.com/draarivpatel-ui/sentinel-lint/pull/132).
 
 ### Fixed
 

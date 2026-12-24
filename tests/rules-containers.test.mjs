@@ -1107,3 +1107,89 @@ test('container/mutable-base-image caps findings at 100 and reports finding-limi
   assert.equal(byRule(result, MUTABLE_BASE_RULE).length, 100);
   assert.ok(result.diagnostics.some((entry) => entry.code === 'finding-limit'));
 });
+
+test('container/compose-apparmor-unconfined flags apparmor:unconfined in security_opt', async (t) => {
+  const result = await composeScan(t, composeService(['    security_opt:', '      - apparmor:unconfined']));
+  const found = byRule(result, 'container/compose-apparmor-unconfined');
+  assert.equal(found.length, 1);
+  assert.equal(found[0].line, 5);
+  assert.equal(found[0].severity, 'error');
+  assert.equal(found[0].cwe, 'CWE-250');
+  assert.match(found[0].message, /apparmor:unconfined/);
+});
+
+test('container/compose-apparmor-unconfined handles quoted, flow and case-insensitive forms', async (t) => {
+  const result = await composeScan(
+    t,
+    composeService(['    security_opt: ["apparmor:unconfined", \'APPARMOR=UNCONFINED\', apparmor:UNCONFINED]']),
+  );
+  const found = byRule(result, 'container/compose-apparmor-unconfined');
+  assert.equal(found.length, 3);
+  for (const entry of found) {
+    assert.equal(entry.line, 4);
+    assert.equal(entry.severity, 'error');
+  }
+});
+
+test('container/compose-apparmor-unconfined ignores safe security_opt values and comments', async (t) => {
+  const result = await composeScan(
+    t,
+    composeService([
+      '    security_opt:',
+      '      - no-new-privileges:true',
+      '      - apparmor:docker-default',
+      '      # - apparmor:unconfined',
+      '      - "seccomp:unconfined" # apparmor:unconfined',
+    ]),
+  );
+  assert.equal(byRule(result, 'container/compose-apparmor-unconfined').length, 0);
+});
+
+test('container/compose-apparmor-unconfined ignores non-compose YAML files', async (t) => {
+  const result = await scanTree(t, {
+    'config.yml': 'services:\n  app:\n    security_opt:\n      - apparmor:unconfined\n',
+  });
+  assert.equal(byRule(result, 'container/compose-apparmor-unconfined').length, 0);
+});
+
+test('container/compose-apparmor-unconfined follows merge keys and honors service overrides', async (t) => {
+  const merged = await composeScan(
+    t,
+    [
+      'x-base: &base',
+      '  security_opt:',
+      '    - apparmor:unconfined',
+      'services:',
+      '  app:',
+      '    <<: *base',
+      '    image: example/app:1.0.0',
+    ].join('\n'),
+  );
+  const mergedFindings = byRule(merged, 'container/compose-apparmor-unconfined');
+  assert.equal(mergedFindings.length, 1);
+  assert.equal(mergedFindings[0].line, 3);
+
+  const overridden = await composeScan(
+    t,
+    [
+      'x-base: &base',
+      '  security_opt:',
+      '    - apparmor:unconfined',
+      'services:',
+      '  app:',
+      '    <<: *base',
+      '    image: example/app:1.0.0',
+      '    security_opt:',
+      '      - no-new-privileges:true',
+    ].join('\n'),
+  );
+  assert.equal(byRule(overridden, 'container/compose-apparmor-unconfined').length, 0);
+});
+
+test('container/compose-apparmor-unconfined reads the default of a Compose variable', async (t) => {
+  const result = await composeScan(
+    t,
+    composeService(['    security_opt:', "      - '${APPARMOR:-apparmor:unconfined}'", "      - '${PROFILE:-apparmor:docker-default}'"]),
+  );
+  assert.deepEqual(byRule(result, 'container/compose-apparmor-unconfined').map((entry) => entry.line), [5]);
+});

@@ -660,6 +660,33 @@ IPC namespace removes process or shared-memory isolation between the container
 and the host. Remove both settings or scope IPC to `ipc: shareable` or a named
 service instead.
 
+## container/compose-apparmor-unconfined
+
+- Severity: error
+- CWE: CWE-250
+- OWASP: A05:2021-Security Misconfiguration
+- Files: Compose YAML files
+
+Flags `security_opt` entries that disable AppArmor confinement, such as
+`apparmor:unconfined` or `apparmor=unconfined`. Quoted and unquoted values,
+inline flow lists, YAML aliases, `<<` merge keys and Compose
+`${VAR:-default}` expressions are recognized, and matches are case-insensitive.
+
+```yaml
+services:
+  app:
+    image: example/app:1.0.0
+    security_opt:
+      - no-new-privileges:true    # clean
+      - apparmor:docker-default   # clean
+      - apparmor:unconfined       # finding
+```
+
+Remove the unconfined entry and use the default profile or an approved named
+profile such as `apparmor:docker-default`. A service's own `security_opt`
+overrides a merged `<<` key. Comments and other `security_opt` values stay
+clean.
+
 ## k8s/privileged-container
 
 - Severity: critical

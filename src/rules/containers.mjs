@@ -980,6 +980,62 @@ const composePidIpcHost = defineRule({
   },
 });
 
+const MAX_SECURITY_OPT_FINDINGS = 100;
+
+/** True when a security_opt value disables AppArmor confinement. */
+function isApparmorUnconfined(value) {
+  const lower = String(value).trim().toLowerCase();
+  return lower === 'apparmor:unconfined' || lower === 'apparmor=unconfined';
+}
+
+const composeApparmorUnconfined = defineRule({
+  id: 'container/compose-apparmor-unconfined',
+  title: 'Compose service disables AppArmor confinement',
+  category: 'container',
+  severity: 'error',
+  cwe: 'CWE-250',
+  owasp: [OWASP_MISCONFIGURATION],
+  docsUrl: DOCS + 'containercompose-apparmor-unconfined',
+  rationale:
+    'security_opt: apparmor:unconfined disables the AppArmor profile that restricts what the container process can do. A compromised service then loses a kernel-enforced confinement layer and can access host resources that the profile would have denied.',
+  fix: 'Remove the apparmor:unconfined entry from security_opt. Use the default profile or a named profile such as apparmor:docker-default, and keep only security options the workload requires.',
+  match: isComposeFile,
+  check(ctx) {
+    const yaml = readYamlFile(ctx);
+    const resolveSecurityOpt = createServiceKeyResolver('security_opt');
+    const findings = [];
+    const seenLists = new Set();
+    const seenItems = new Set();
+
+    for (const service of composeServices(yaml)) {
+      for (const entry of resolveSecurityOpt(service)) {
+        const value = resolveNode(entry.value);
+        if (value === null || seenLists.has(value)) continue;
+        seenLists.add(value);
+        const items = value.kind === 'seq' ? value.items : [value];
+        for (const item of items) {
+          const scalar = scalarNode(item);
+          if (scalar === null || seenItems.has(scalar)) continue;
+          if (!isApparmorUnconfined(composeValue(scalar))) continue;
+          seenItems.add(scalar);
+          if (findings.length >= MAX_SECURITY_OPT_FINDINGS) {
+            reportFindingLimit(ctx, MAX_SECURITY_OPT_FINDINGS);
+            return findings;
+          }
+          const offset = scalarOffset(scalar, Math.max(0, scalar.value.search(/\S/)));
+          findings.push({
+            ...yaml.position(offset),
+            message:
+              'This Compose service disables AppArmor confinement via security_opt. Remove the apparmor:unconfined entry or use a named profile such as apparmor:docker-default.',
+          });
+        }
+      }
+    }
+
+    return findings;
+  },
+});
+
 export const containerRules = Object.freeze([
   missingNonRootUser,
   explicitRootUser,
@@ -991,4 +1047,5 @@ export const containerRules = Object.freeze([
   dockerSocketMount,
   composeCapAddDangerous,
   composePidIpcHost,
+  composeApparmorUnconfined,
 ]);
