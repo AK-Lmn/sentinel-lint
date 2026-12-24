@@ -362,3 +362,19 @@ test('actions/expression-dataflow accepts a choice between fixed words', async (
     'x=$(if [ -n "$T" ]; then echo $_; fi)\ntar $x',
   ]);
 });
+
+test('actions/expression-dataflow marks a here-document end EOF close parenthesis ambiguous', async (t) => {
+  for (const script of [
+    'v=$(cat <<EOF\nEOF) trailing\nEOF\n)\neval "$T"',
+  ]) {
+    const result = await scanTree(t, { [WORKFLOW]: workflow(script) });
+    assert.deepEqual(result.incomplete.map((entry) => entry.code), ['shell-parser-ambiguous'], script);
+  }
+});
+
+test('actions/expression-dataflow still reads a strict here-document end before EOF close parenthesis', async (t) => {
+  const script = 'x=$(cat <<EOF\na)\nEOF\nEOF)\neval "$T"';
+  const result = await scanTree(t, { [WORKFLOW]: workflow(script) });
+  assert.deepEqual(result.incomplete, []);
+  assert.equal(byRule(result, 'actions/expression-dataflow').length, 1);
+});

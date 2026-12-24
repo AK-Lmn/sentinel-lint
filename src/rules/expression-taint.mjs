@@ -315,6 +315,12 @@ function noteWorkLimit(diagnostics, budget) {
 }
 
 const UNREAD_CODE = 'shell-parser-unread';
+const AMBIGUOUS_HEREDOC_CODE = 'shell-parser-ambiguous';
+
+function noteAmbiguousHeredoc(diagnostics) {
+  if (diagnostics.some((entry) => entry.code === AMBIGUOUS_HEREDOC_CODE)) return;
+  diagnostics.push({ code: AMBIGUOUS_HEREDOC_CODE, message: 'a here-document end before a closing parenthesis is read differently by bash and other shells; the rest of the script may not have been analyzed' });
+}
 
 function noteUnread(diagnostics) {
   if (diagnostics.some((entry) => entry.code === UNREAD_CODE)) return;
@@ -795,6 +801,7 @@ class HereDocuments {
     // bash also ends a here-document at "EOF)" in a substitution.
     const closing = place === 'substitution' ? this.findLine(stripTabs, `${delimiter})`, from) : -1;
     if (line === -1 && closing === -1) return null;
+    if (closing !== -1 && line !== -1 && closing < line) noteAmbiguousHeredoc(this.diagnostics);
     if (closing === -1 || (line !== -1 && line < closing)) return this.lines[line];
     const { start, text } = this.lines[closing];
     return { start, end: start + text.indexOf(delimiter) + delimiter.length };
