@@ -1317,15 +1317,13 @@ function numberGuards(commands, writes) {
   const isJoin = (operator) => operator === '&&' || operator === '||';
   const behind = (index) => commands[index].operatorsBehind;
   const joinBehind = (index) => isJoin(behind(index)[0]) && behind(index).slice(1).every((operator) => operator === 'newline');
-  // Nothing in front decides whether the command runs, and it is no body of a function.
+  // Nothing in front decides whether the command runs, or that decides on the group around it, and it is no body of a function.
   const startsList = (index) => {
-    if (index === 0) return true;
-    const opensGroup = unquotedStaticWordText(wordsOf(commands[index])[0]) === '{';
+    if (index === 0 || unquotedStaticWordText(wordsOf(commands[index])[0]) === '{') return true;
     const operators = behind(index - 1).filter((operator) => operator !== 'newline');
     const last = operators.at(-1);
-    return !isJoin(last) && last !== '|' && (opensGroup || (
-      !(last === ')' && operators.at(-2) === '(') && !wordsOf(commands[index - 1]).some((word) => unquotedStaticWordText(word) === 'function')
-    ));
+    return !isJoin(last) && last !== '|' && !(last === ')' && operators.at(-2) === '(') &&
+      !wordsOf(commands[index - 1]).some((word) => unquotedStaticWordText(word) === 'function');
   };
   // The last command of a list that runs in this shell, with >&2 behind it or without.
   const endOfList = (index) => {
@@ -1358,9 +1356,11 @@ function numberGuards(commands, writes) {
     return endOfList(statement.closed) + 1 || -1;
   };
 
-  for (let first = 0, last; first < commands.length; first = last + 1) {
+  const opens = (index) => commands[index].classification.frameOps.some((operation) => operation.op === 'open');
+  // A block at the end of a list starts a list of its own.
+  for (let first = 0, last; first < commands.length; first = last > first && opens(last) ? last : last + 1) {
     last = first;
-    while (last + 1 < commands.length && joinBehind(last)) last += 1;
+    while (last + 1 < commands.length && joinBehind(last) && (last === first || !opens(last))) last += 1;
     if (!startsList(first)) continue;
     const joins = commands.slice(first, last).map((command) => command.operatorsBehind[0]);
     // How many commands from the first one are joined in the same way.
