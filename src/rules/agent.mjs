@@ -465,7 +465,7 @@ const CURL_FLAGS_RE = new RegExp(`^-${CURL_FLAGS}$`);
 // What a shell does with text it gets in "$(...)" or `<(...)` behind one of these words.
 const EVALUATES_RE = /(?:^|["'/])(?:eval|source)$/;
 const SHELL_WORD_RE = /(?:^|["'/])(?:bash|dash|ksh|sh|zsh)$/;
-const SHELL_CODE_FLAG_RE = /^-[A-Za-z]*c$/;
+const SHELL_CODE_FLAG_RE = /^(["']?)-[A-Za-z]*c\1$/;
 // A redirection whose file is the next word.
 const OPEN_REDIRECTION_RE = /^(?:\d*|&)(?:>>?|>\||<)$/;
 const PLAIN_FLAG_RE = /^--(?:url|silent|show-error|fail(?:-with-body)?|location|insecure|compressed|verbose|get|quiet|no-\w[\w-]*)$/;
