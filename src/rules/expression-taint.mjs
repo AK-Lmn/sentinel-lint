@@ -1167,13 +1167,26 @@ const NAME_WRITERS = new Set(['declare', 'export', 'getopts', 'local', 'mapfile'
 const CODE_WRITERS = new Set(['.', 'builtin', 'coproc', 'eval', 'source']);
 
 /**
+ * True when code that a command keeps for later can write a name that is not
+ * in its text, as in `trap 'eval "$CODE"' DEBUG`.
+ */
+function hidesWrites(code, depth) {
+  if (depth >= 4) return true;
+  const diagnostics = [];
+  const tokens = lexShell(code, 0, 0, diagnostics);
+  const { unknown } = collectWrites(splitSimpleCommands(tokens), depth + 1);
+  return diagnostics.length > 0 || unknown.count > 0 || unknown.later || unknown.installs;
+}
+
+/**
  * Where the commands of a script can write a name. `count` leaves out
  * `${NAME:=word}`, and `later` is set when a function or a trap writes it.
- * `unknown` stands for commands such as `read "$NAME"` that can write any name.
+ * `unknown` stands for commands such as `read "$NAME"` that can write any name,
+ * and `installs` is set when one of them can define a trap or a function.
  */
-function collectWrites(commands) {
+function collectWrites(commands, depth = 0) {
   const names = new Map();
-  const unknown = { places: [], count: 0, later: false };
+  const unknown = { places: [], count: 0, later: false, installs: false };
   for (const [index, command] of commands.entries()) {
     let later = command.inFunctionBody;
     const note = (entry, counted) => {
@@ -1207,7 +1220,12 @@ function collectWrites(commands) {
     for (const { effectiveIndex, commandName } of candidates) {
       const operands = words.slice(effectiveIndex + 1);
       // "$DIR/tool" is a program of its own, and that changes no name here.
-      if (commandName === null ? !renderedWord(words[effectiveIndex]).includes('/') : CODE_WRITERS.has(commandName)) note(unknown, 1);
+      if (commandName === null ? !renderedWord(words[effectiveIndex]).includes('/') : CODE_WRITERS.has(commandName)) {
+        note(unknown, 1);
+        // Code that is put together here can set a trap or define a function as well. A file with a fixed name is not followed.
+        const file = commandName === '.' || commandName === 'source' ? staticWordText(operands[0]) : null;
+        if (file === null || /^\/(?:dev|proc)\//.test(file)) unknown.installs = true;
+      }
       const element = /^([A-Za-z_]\w*)\[/.exec(renderedWord(words[effectiveIndex]));
       if (element !== null) add(element[1]);
       if (commandName === 'set' || commandName === 'shift') for (const name of POSITIONAL_NAMES) add(name);
@@ -1219,6 +1237,13 @@ function collectWrites(commands) {
       }
       if (commandName === 'read') add('REPLY');
       later ||= commandName === 'trap';
+      // Code for later: the command of a trap, or the one that mapfile -C calls.
+      if (commandName === 'trap' || (/^(?:mapfile|readarray)$/.test(commandName) && operands.some((word) => /^-\w*C/.test(staticWordText(word) ?? '')))) {
+        if (operands.some((word) => /[^\w-]/.test(staticWordText(word) ?? '') && hidesWrites(staticWordText(word).replace(/^-\w*C/, ''), depth))) {
+          note(unknown, 1);
+          unknown.later = true;
+        }
+      }
       for (const word of operands) {
         const assignment = assignmentInfo(word);
         const text = staticWordText(word) ?? '';
@@ -1319,7 +1344,7 @@ function numberGuards(commands, writes) {
   };
   // The commands since the test can write the name as well.
   const guard = (names, since, from, to) => {
-    if (names.length === 0 || from >= to || isWritten(writes.unknown, since, to)) return;
+    if (names.length === 0 || from >= to || writes.unknown.installs || isWritten(writes.unknown, since, to)) return;
     for (const name of new Set(names)) {
       if (isWritten(writes.names.get(name), since, to)) continue;
       addStep(from, name, 1);
@@ -2659,7 +2684,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
     const to = commands[current].inFunctionBody || commands[current].inLoop ? commands.length : current;
     if ((written?.count ?? 0) === 0) return !isWritten(writes.unknown, 0, to) && outerContext.isSet?.(name, whenEmpty) === true;
     if (written.count !== 1 || !fixed.has(name) || (whenEmpty && fixed.get(name) === '')) return false;
-    return !isWritten(writes.unknown, written.places[0], to);
+    return !isWritten(writes.unknown, 0, to);
   };
   const context = { ...outerContext, isSet };
   // What a subshell changed with a builtin, to be put back behind it.

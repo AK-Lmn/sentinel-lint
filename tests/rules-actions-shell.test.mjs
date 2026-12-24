@@ -594,6 +594,28 @@ test('actions/expression-dataflow does not trust a digit test when the name can 
   ]);
 });
 
+test('actions/expression-dataflow does not trust a digit test when code for later hides what it writes', async (t) => {
+  const [number, use] = [NUMBER, USE].map((text) => text.replace('T', 'x'));
+  const guard = `${number} || exit 1`;
+  await reports(t, [
+    `x="$T"\n${guard}\nc='x="$T"'\ntrap 'eval "$c"' DEBUG\n${use}`,
+    `x="$T"\nc='x="$T"'\ntrap 'eval "$c"' USR1\n${guard}\nkill -USR1 $$\n${use}`,
+    `x="$T"\nn=x\ntrap 'printf -v "$n" %s "$T"' USR1\n${guard}\nkill -USR1 $$\n${use}`,
+    `x="$T"\nn=x\ntrap -- 'read -r "$n" < f' USR1\n${guard}\nkill -USR1 $$\n${use}`,
+    `x="$T"\nc='x="$T"'\ntrap 'trap '\\''e\\val "$c"'\\'' DEBUG' USR1\nkill -USR1 $$\n${guard}\n${use}`,
+    `x="$T"\nc='trap "x=\\$T" DEBUG'\neval "$c"\n${guard}\n${use}`,
+    `x="$T"\nc='f() { x="$T"; }'\nsource /dev/stdin <<< "$c"\n${guard}\nf\n${use}`,
+    `x="$T"\nc='x="$T"'\n${guard}\nmapfile -t -c 1 -C 'eval "$c";:' lines < f\n${use}`,
+  ]);
+  await accepts(t, [
+    `x="$T"\ntrap 'rm -rf "$dir"' EXIT\n${guard}\n${use}`,
+    `x="$T"\ntrap 'code=$?; if [ "$code" -ne 0 ]; then echo "failed: $code" >&2; fi; exit "$code"' EXIT\n${guard}\n${use}`,
+    `x="$T"\ncleanup() { rm -f out; }\ntrap cleanup EXIT INT\n${guard}\n${use}`,
+    `x="$T"\nsource ./lib.sh\n${guard}\n${use}`,
+    `x="$T"\nmapfile -t lines < f\n${guard}\n${use}`,
+  ]);
+});
+
 test('actions/expression-dataflow accepts a fixed number where a digit test fails', async (t) => {
   const [number, use] = [NUMBER, USE].map((text) => text.replace('T', 'x'));
   await accepts(t, [
@@ -670,6 +692,7 @@ test('actions/expression-dataflow knows that ${NAME:=word} leaves a set name', a
     'x=\n: "${x:=$T}"\neval "$x"',
     'x=a\nunset x\n: "${x:=$T}"\neval "$x"',
     'if [ -n "$A" ]; then x=a; fi\n: "${x:=$T}"\neval "$x"',
+    'c="trap x= USR1"\neval "$c"\nx="echo a"\nkill -USR1 $$\n: "${x:=$T}"\neval "$x"',
   ]);
   await accepts(t, [
     'x="echo a"\n: "${x:=$T}"\neval "$x"',
