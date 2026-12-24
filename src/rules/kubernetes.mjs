@@ -174,6 +174,8 @@ function flowEntries(value) {
 }
 
 const CONTAINER_KEYS = new Set(['containers', 'initContainers', 'ephemeralContainers']);
+// Keys whose list items get their own path segment.
+const SEQUENCE_KEYS = new Set([...CONTAINER_KEYS, 'volumes']);
 
 // Share document, workload and scalar handling across pod-spec boolean rules.
 function scanPodSpecBooleans(ctx, accepts, message) {
@@ -230,7 +232,7 @@ function scanPodSpecBooleans(ctx, accepts, message) {
       closeTo(indent + 1);
       if (stack.length === 1 && stack[0].key === 'items') item += 1;
       const parent = stack[stack.length - 1];
-      if (parent && CONTAINER_KEYS.has(parent.key)) parent.sequence = true;
+      if (parent && SEQUENCE_KEYS.has(parent.key)) parent.sequence = true;
       if (node === null) continue;
     }
     closeTo(node === null ? indent : node.keyIndent);
@@ -255,9 +257,9 @@ function scanPodSpecBooleans(ctx, accepts, message) {
     const parts = isItems ? flowSequenceItems(node.value) : [{ text: node.value, offset: 0 }];
     for (const part of parts) {
       if (isItems) item += 1;
-      const containerSequence = CONTAINER_KEYS.has(node.key) && part.text.trimStart().startsWith('[');
-      if (!containerSequence && !part.text.trimStart().startsWith('{')) continue;
-      const flowParents = containerSequence ? [...parents, '[]'] : parents;
+      const namedSequence = SEQUENCE_KEYS.has(node.key) && part.text.trimStart().startsWith('[');
+      if (!namedSequence && !part.text.trimStart().startsWith('{')) continue;
+      const flowParents = namedSequence ? [...parents, '[]'] : parents;
       for (const entry of flowEntries(part.text)) {
         const column = node.valueStart + part.offset + entry.offset + 1;
         record([...flowParents, ...entry.parents], entry.key, entry.value, index + 1, column);
@@ -338,6 +340,27 @@ export const runAsRootUserRule = defineRule({
   },
 });
 
+export const hostPathVolumeRule = defineRule({
+  id: 'k8s/host-path-volume',
+  title: 'Kubernetes pod mounts a path of its node',
+  category: 'k8s',
+  severity: 'error',
+  cwe: 'CWE-250',
+  owasp: ['A05:2021-Security Misconfiguration'],
+  docsUrl: `${DOCS}k8shost-path-volume`,
+  rationale:
+    'A hostPath volume gives a pod access to files of its node. A compromised workload can read credentials of the node or of other pods, and with a writable mount or the container runtime socket it can take over the node.',
+  fix: 'Use an emptyDir, configMap, secret or persistentVolumeClaim volume. If a node agent really needs a hostPath, mount the narrowest path with readOnly: true and ignore this finding with a reason.',
+  appliesTo: KUBERNETES_GLOBS,
+  check(ctx) {
+    return scanPodSpecBooleans(ctx, {
+      value: (key, raw) => key === 'path' && !/^(?:~|null)?$/i.test(raw),
+      path: (spec, path, kind) => ESCALATION_KINDS.has(kind) && path === `${spec}.volumes.[].hostPath`,
+    }, () => 'This volume uses hostPath to mount a path of the node. Use an emptyDir, configMap, secret or persistentVolumeClaim volume instead.');
+  },
+});
+
 export const kubernetesRules = Object.freeze([
   privilegedContainerRule, hostNetworkEnabledRule, allowPrivilegeEscalationRule, runAsRootUserRule,
+  hostPathVolumeRule,
 ]);

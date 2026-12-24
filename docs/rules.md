@@ -574,6 +574,39 @@ Like the existing Kubernetes adapter, this reads literal YAML without rendering
 Helm templates or resolving aliases, multiline flow collections or whole-document
 flow mappings.
 
+## k8s/host-path-volume
+
+- Severity: error
+- CWE: CWE-250
+- Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
+
+Reports a `hostPath` volume in the pod `volumes` of a `Pod`, `Deployment`,
+`DaemonSet`, `StatefulSet`, `Job` or `CronJob`, including items of a `List`. The
+finding points to the `path` key. Through such a volume a compromised workload can
+read files of the node, and with a writable mount it can take over the node.
+
+```yaml
+kind: Pod
+spec:
+  volumes:
+  - name: runtime
+    hostPath:
+      path: /var/run/docker.sock # finding
+  - name: cache
+    emptyDir: {} # clean
+```
+
+Every path is reported, not only sensitive ones, because a link inside a harmless
+looking directory can lead out of it. Some node agents, such as log collectors, need
+a `hostPath`. Mount the narrowest path with `readOnly: true` and ignore the finding
+with a reason.
+
+A `hostPath` key outside pod volumes, for example in a `ConfigMap`, a
+`PersistentVolume` or a container `env`, stays clean, and so do comments and block
+scalar text. Literal block YAML and one line flow collections are supported; Helm
+expressions, aliases, multiline flow collections and whole-document flow mappings
+are not resolved. The rule reports at most 100 findings per file.
+
 ## circleci/mutable-orb
 
 - Severity: warning

@@ -6,6 +6,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Added
 
+- Added `k8s/host-path-volume`, which reports Kubernetes workloads that mount a path of their node.
 - Added `--write-baseline` and `--baseline`, and a `baseline` input for the GitHub Action, so that only new findings fail a scan. A baseline inside the scanned folder can be edited by the pull request being checked, so changes to it need review.
 
 ## [0.5.0] - 2026-12-20

@@ -504,3 +504,100 @@ test('k8s/run-as-root-user requires container list items', async (t) => {
     assert.equal((await rootFindings(t, `kind: Pod\nspec:\n  ${name}:\n  - securityContext:\n      runAsUser: 0\n`)).length, 1);
   }
 });
+
+const HOST_PATH_RULE = 'k8s/host-path-volume';
+
+async function hostPathFindings(t, text, file = 'k8s/workload.yaml') {
+  return byRule(await scanTree(t, { [file]: text }), HOST_PATH_RULE);
+}
+
+test('k8s/host-path-volume flags hostPath volumes in every workload', async (t) => {
+  for (const kind of ['Pod', 'Deployment', 'DaemonSet', 'StatefulSet', 'Job', 'CronJob']) {
+    const keys = kind === 'Pod' ? ['spec'] : kind === 'CronJob'
+      ? ['spec', 'jobTemplate', 'spec', 'template', 'spec'] : ['spec', 'template', 'spec'];
+    const indent = '  '.repeat(keys.length);
+    const lines = [
+      `kind: ${kind}`,
+      ...keys.map((key, depth) => `${'  '.repeat(depth)}${key}:`),
+      `${indent}volumes:`,
+      `${indent}- name: runtime`,
+      `${indent}  hostPath:`,
+      `${indent}    type: Socket`,
+      `${indent}    path: /var/run/docker.sock`,
+    ];
+    const found = await hostPathFindings(t, `${lines.join('\n')}\n`);
+    assert.equal(found.length, 1, kind);
+    assert.equal(found[0].line, lines.length);
+    assert.equal(found[0].column, indent.length + 5);
+    assert.equal(found[0].severity, 'error');
+    assert.equal(found[0].cwe, 'CWE-250');
+    assert.match(found[0].message, /emptyDir/);
+  }
+});
+
+test('k8s/host-path-volume reads flow collections, Lists and late kinds', async (t) => {
+  const list = '  volumes: [{name: a, emptyDir: {}}, {name: b, hostPath: {path: /etc}}]';
+  assert.deepEqual((await hostPathFindings(t, `spec:\n${list}\nkind: Pod\n`)).map((f) => [f.line, f.column]),
+    [[2, list.indexOf('path: /etc') + 1]]);
+  const spec = 'spec: {volumes: [{hostPath: {path: "/"}}, {hostPath: {path: /proc}}]}';
+  assert.deepEqual((await hostPathFindings(t, `kind: Pod\n${spec}\n`)).map((f) => f.column),
+    [spec.indexOf('path: "/"') + 1, spec.indexOf('path: /proc') + 1]);
+  const text = `kind: List
+items:
+- kind: ConfigMap
+  spec: {volumes: [{hostPath: {path: /}}]}
+- kind: DaemonSet
+  spec:
+    template:
+      spec:
+        volumes:
+        - hostPath: {path: /var/log}
+          name: logs
+        - hostPath:
+{{- if .Values.root }}
+            path: {{ .Values.root }}
+{{- end }}
+          name: root
+`;
+  assert.deepEqual((await hostPathFindings(t, text, 'charts/app/templates/agent.yaml')).map((f) => f.line), [10, 14]);
+});
+
+test('k8s/host-path-volume leaves other volumes and near misses clean', async (t) => {
+  const text = `kind: Pod
+spec:
+  hostPath: {path: /etc}
+  containers:
+  - name: app
+    env: [{name: hostPath, value: "path: /etc"}]
+    volumeMounts:
+    - {name: cache, mountPath: /var/run}
+    command:
+    - |
+      volumes:
+      - hostPath:
+          path: /etc
+  volumes:
+  - name: cache
+    emptyDir: {}
+  - name: settings
+    configMap: {name: settings, items: [{key: hostPath, path: hostPath}]}
+  - name: data
+    persistentVolumeClaim:
+      claimName: hostPath
+  - name: unset
+    hostPath:
+      path: null
+  # - hostPath: {path: /}
+---
+kind: PersistentVolume
+spec:
+  hostPath: {path: /mnt/data}
+---
+kind: ReplicaSet
+spec: {template: {spec: {volumes: [{hostPath: {path: /}}]}}}
+`;
+  assert.deepEqual(await hostPathFindings(t, text), []);
+  const unsafe = 'kind: Pod\nspec: {volumes: [{hostPath: {path: /}}]}\n';
+  assert.deepEqual(await hostPathFindings(t, unsafe, 'config/pod.yaml'), []);
+  assert.equal((await hostPathFindings(t, `${unsafe}---\n`.repeat(105))).length, 100);
+});
