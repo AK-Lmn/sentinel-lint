@@ -622,9 +622,9 @@ const tlsRejectUnauthorizedFalse = defineRule({
   },
 });
 
-const PYTHON_SUBPROCESS_CALL_RE =
-  /(?<![\w.])subprocess\s*\.\s*(?:run|Popen|call|check_call|check_output)\s*\(/g;
-const PYTHON_SHELL_TRUE_RE = /(?<![\w.])shell\s*=\s*True\b/;
+// A subprocess call up to its bracket, any other bracket, or shell=True.
+const PYTHON_CALL_PART_RE =
+  /(?<![\w.])subprocess\s*\.\s*(?:run|Popen|call|check_call|check_output)\s*\(|[()]|(?<![\w.])shell\s*=\s*True\b/g;
 
 /**
  * Blank out Python comments and string literal contents while preserving
@@ -680,16 +680,17 @@ function maskPythonSource(text) {
   return out.join('');
 }
 
-function findMatchingParen(text, openIndex) {
-  let depth = 0;
-  for (let i = openIndex; i < text.length; i += 1) {
-    if (text[i] === '(') depth += 1;
-    else if (text[i] === ')') {
-      depth -= 1;
-      if (depth === 0) return i;
-    }
+/** Where a subprocess call starts that has shell=True as an argument of its own, not of a call inside it. */
+function shellTrueCalls(masked) {
+  const calls = new Set();
+  const open = [];
+  for (const { 0: part, index } of masked.matchAll(PYTHON_CALL_PART_RE)) {
+    if (part === ')') open.pop();
+    else if (part === '(') open.push(-1);
+    else if (part.endsWith('(')) open.push(index);
+    else if ((open.at(-1) ?? -1) !== -1) calls.add(open.at(-1));
   }
-  return text.length - 1;
+  return [...calls].sort((left, right) => left - right);
 }
 
 const pythonSubprocessShellTrue = defineRule({
@@ -704,28 +705,19 @@ const pythonSubprocessShellTrue = defineRule({
   fix: 'Pass the command and arguments as a list with shell=False (the default) instead of shell=True.',
   appliesTo: ['**/*.py'],
   check(ctx) {
-    const masked = maskPythonSource(ctx.text);
     const findings = [];
-    PYTHON_SUBPROCESS_CALL_RE.lastIndex = 0;
-    let match = PYTHON_SUBPROCESS_CALL_RE.exec(masked);
-    while (match !== null) {
-      const openParen = match.index + match[0].length - 1;
-      const closeParen = findMatchingParen(masked, openParen);
-      const args = masked.slice(openParen + 1, closeParen);
-      if (PYTHON_SHELL_TRUE_RE.test(args)) {
-        if (findings.length >= MAX_TOKENS_PER_FILE) {
-          reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
-          break;
-        }
-        const { line, column } = positionAt(ctx.text, match.index);
-        findings.push({
-          line,
-          column,
-          message:
-            'subprocess call passes shell=True, which invokes a system shell and risks command injection. Pass an argument list without shell=True.',
-        });
+    for (const start of shellTrueCalls(maskPythonSource(ctx.text))) {
+      if (findings.length >= MAX_TOKENS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
+        break;
       }
-      match = PYTHON_SUBPROCESS_CALL_RE.exec(masked);
+      const { line, column } = positionAt(ctx.text, start);
+      findings.push({
+        line,
+        column,
+        message:
+          'subprocess call passes shell=True, which invokes a system shell and risks command injection. Pass an argument list without shell=True.',
+      });
     }
     return findings;
   },

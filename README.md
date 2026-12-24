@@ -26,7 +26,7 @@ sentinel-lint finds the security mistakes that hide in configuration: GitHub
 Actions workflows, MCP manifests, AI agent instruction files, Dockerfiles and
 Compose files. It tells you what is wrong, where it is and how to fix it.
 
-It ships **53 security rules**, runs offline and has no runtime dependencies.
+It ships **54 security rules**, runs offline and has no runtime dependencies.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/draarivpatel-ui/sentinel-lint/main/.github/assets/demo.png" width="820" alt="sentinel-lint scanning the bundled vulnerable example and reporting one critical, two error and one warning finding">
@@ -87,12 +87,12 @@ To see findings in the Security tab of your repository, follow the
 | Kubernetes | 7 | Privileged containers, root users, privilege escalation, unmasked `/proc`, dangerous capabilities, host namespaces and `hostPath` volumes in manifests and Helm charts |
 | CircleCI | 1 | Orbs on `volatile`, major-only or missing versions |
 | MCP manifests | 8 | Plaintext credentials, unpinned packages, whole-disk file access |
-| Source hygiene | 7 | Committed tokens and `.env` files, `eval`, unsafe HTML, shell injection, disabled TLS verification |
+| Source hygiene | 8 | Committed tokens and `.env` files, `eval`, unsafe HTML, shell injection, disabled TLS verification, Python `shell=True` |
 | Supply chain | 4 | Risky install lifecycle scripts, git/HTTP/`file:`/shorthand dependencies in `package.json`, npm without TLS verification, pip `extra-index-url` |
 | Attack chains | 1 | Weak CI combined with risky agent or MCP settings in one repository |
 
 <details>
-<summary><b>See all 53 rules</b></summary>
+<summary><b>See all 54 rules</b></summary>
 
 | Rule | Severity | Catches |
 | ---- | -------- | ------- |

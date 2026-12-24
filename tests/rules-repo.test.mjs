@@ -587,3 +587,21 @@ test('repo/python-subprocess-shell-true ignores comments, strings and near-misse
   });
   assert.equal(byRule(result, 'repo/python-subprocess-shell-true').length, 0);
 });
+
+test('repo/python-subprocess-shell-true looks at the arguments of the call itself, also in broken files', async (t) => {
+  const result = await scanTree(t, {
+    'nested.py': [
+      'subprocess.run(build(shell=True))',
+      'subprocess.run(build("(", a), shell=True)',
+      'subprocess.run(subprocess.run(cmd, shell=True).stdout)',
+      'subprocess.run(cmd, shell=True, input=subprocess.check_output(cmd, shell=True))',
+    ].join('\n') + '\n',
+  });
+  const found = byRule(result, 'repo/python-subprocess-shell-true');
+  assert.deepEqual(found.map((f) => [f.line, f.column]), [[2, 1], [3, 16], [4, 1], [4, 39]]);
+
+  const start = performance.now();
+  const open = await scanTree(t, { 'open.py': 'subprocess.run('.repeat(60000) });
+  assert.equal(byRule(open, 'repo/python-subprocess-shell-true').length, 0);
+  assert.ok(performance.now() - start < 5000);
+});
