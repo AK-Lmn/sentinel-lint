@@ -542,8 +542,9 @@ const committedDotenv = defineRule({
 const TLS_ENV_ROOT_RE = /(?<![\w$])process\s*\.\s*env\b/g;
 const TLS_ENV_ASSIGN_RE =
   /\s*(?:\.\s*NODE_TLS_REJECT_UNAUTHORIZED|\[\s*(['"`])NODE_TLS_REJECT_UNAUTHORIZED\1\s*\])\s*=(?!=)\s*(?:'0'|"0"|`0`|0(?![\d.a-zA-Z_$]))/y;
-const TLS_REJECT_PROP_RE = /(?<![\w.$])rejectUnauthorized\s*:\s*false\b/g;
-const TLS_REJECT_QUOTED_RE = /(['"])(?: {18}|rejectUnauthorized)\1\s*:\s*false\b/g;
+// A comma or a closing brace has to follow, so types, prose in templates and longer expressions stay clean.
+const TLS_REJECT_PROP_RE = /(?<![\w.$])rejectUnauthorized\s*:\s*false(?=\s*[,}])/g;
+const TLS_REJECT_QUOTED_RE = /(['"])(?: {18}|rejectUnauthorized)\1\s*:\s*false(?=\s*[,}])/g;
 
 function previousNonSpaceChar(text, index) {
   let at = index - 1;

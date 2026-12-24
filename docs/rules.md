@@ -1027,8 +1027,8 @@ API_KEY=synthetic-secret-123
 
 Flags `process.env.NODE_TLS_REJECT_UNAUTHORIZED` and
 `process.env['NODE_TLS_REJECT_UNAUTHORIZED']` when assigned `'0'`, `"0"`, `` `0` ``
-or `0`, and flags `rejectUnauthorized: false` (including quoted keys and
-multiline properties). Comments and string contents are masked in JavaScript,
+or `0`, and flags `rejectUnauthorized: false` as a property of an object
+(including quoted keys and multiline properties). Comments and string contents are masked in JavaScript,
 TypeScript, `.vue` and `.svelte` files so documentation and log messages do not
 report findings; in `.html` and `.htm` files, only HTML comments are masked.
 

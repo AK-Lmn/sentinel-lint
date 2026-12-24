@@ -536,3 +536,18 @@ test('repo/tls-reject-unauthorized-false ignores safe values, comparisons, terna
   });
   assert.equal(byRule(result, 'repo/tls-reject-unauthorized-false').length, 0);
 });
+
+test('repo/tls-reject-unauthorized-false ignores types, prose in templates and longer expressions', async (t) => {
+  const result = await scanTree(t, {
+    'src/types.ts': [
+      'type Options = { rejectUnauthorized: false | true };',
+      'interface Agent {',
+      '  rejectUnauthorized: false | boolean;',
+      '}',
+      'const open = { rejectUnauthorized: false || process.env.CI };',
+    ].join('\n') + '\n',
+    'src/help.jsx': 'const help = <p>Never set rejectUnauthorized: false in production</p>;\n',
+    'src/Help.vue': '<template>\n  <code>rejectUnauthorized: false</code>\n</template>\n',
+  });
+  assert.equal(byRule(result, 'repo/tls-reject-unauthorized-false').length, 0);
+});
