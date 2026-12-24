@@ -597,3 +597,9 @@ test('Kubernetes rules diagnose a syntax error that remains after Helm masking',
   const result = await scanTree(t, { 'charts/a/templates/d.yaml': text });
   assert.ok(result.diagnostics.some((entry) => entry.code === 'yaml-syntax'));
 });
+
+test('Kubernetes rules give one yaml-syntax diagnostic for one broken manifest', async (t) => {
+  const text = 'kind: Pod\nmetadata:\n  name: "unclosed\nspec:\n  containers:\n  - name: a\n';
+  const result = await scanTree(t, { 'k8s/pod.yaml': text });
+  assert.equal(result.diagnostics.filter((entry) => entry.code === 'yaml-syntax').length, 1);
+});
