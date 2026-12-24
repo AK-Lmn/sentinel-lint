@@ -647,8 +647,8 @@ jobs:
 
 test('regression L1783: repeated unmatched shell openers reach a limit once', () => {
   const repeated = analyzeShellTaint(`${'$(echo'.repeat(12000)}`, []);
-  // Each of them once. Both make the scan incomplete.
-  assert.deepEqual(repeated.diagnostics.map((entry) => entry.code), ['shell-parser-depth-limit', 'shell-parser-unread']);
+  // Each of them once. All of them make the scan incomplete.
+  assert.deepEqual(repeated.diagnostics.map((entry) => entry.code), ['shell-parser-depth-limit', 'shell-parser-unread', 'shell-parser-work-limit']);
   const braced = analyzeShellTaint(`${'${TAINTED'.repeat(12000)}`, []);
   assert.equal(braced.diagnostics.some((entry) => entry.code === 'shell-parser-work-limit'), true);
 });

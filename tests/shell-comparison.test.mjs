@@ -1,26 +1,32 @@
 /**
- * Every generated script in which a real bash uses the title as more than data
- * has to be reported. COMPARISON_SCRIPTS and COMPARISON_SEED run other scripts.
+ * Every generated script in which a real shell uses the title as more than data
+ * has to be reported, at the place where that happens. COMPARISON_SCRIPTS and
+ * COMPARISON_SEED run other scripts.
  */
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import process from 'node:process';
 import { analyzeShellTaint } from '../src/rules/expression-taint.mjs';
-import { generate, shownByBash } from './shell-scripts.mjs';
+import { generate, judge, judges } from './shell-scripts.mjs';
 
 const SCRIPTS = Number(process.env.COMPARISON_SCRIPTS ?? 160);
 const SEED = Number(process.env.COMPARISON_SEED ?? 1);
+const skip = judges[0]?.name === 'bash' ? false : 'needs bash';
 
-const probe = spawnSync('bash', ['-c', 'echo $BASH_VERSION'], { encoding: 'utf8' });
-const skip = process.platform === 'win32' || probe.error !== undefined || probe.status !== 0 ? 'needs bash' : false;
-
-test('every script in which bash runs, splits or opens the title is reported', { skip }, async () => {
+test('every script in which a shell runs, splits or opens the title is reported there', { skip }, async (t) => {
   const scripts = generate(SCRIPTS, SEED);
-  const shown = await shownByBash(scripts);
-  // A comparison that shows nothing would pass without a check.
-  assert.ok(shown.size > SCRIPTS / 4, `bash showed only ${shown.size} of ${SCRIPTS}`);
-  const missed = [...shown].filter(([script]) => analyzeShellTaint(script, [{ name: 'T', sourceEnv: 'T' }]).events.length === 0);
-  assert.deepEqual(missed.map(([script, title]) => ({ script, title })), []);
+  const { shown, unread, judged } = await judge(scripts);
+  t.diagnostic(`read by ${JSON.stringify(judged)}, by none ${unread.length}`);
+  // A comparison that shows little would pass without a check.
+  assert.ok(shown.size > SCRIPTS / 4, `the shells showed only ${shown.size} of ${SCRIPTS}`);
+  assert.ok(unread.length <= SCRIPTS / 20, `no shell could read ${unread.length} of ${SCRIPTS}`);
+  const missed = [];
+  for (const { copy, script } of scripts) {
+    const { events } = analyzeShellTaint(script, [{ name: 'T', sourceEnv: 'T' }]);
+    const parts = shown.get(script) ?? {};
+    if (parts.use !== undefined && !events.some((event) => event.start >= copy.length)) missed.push({ script, use: parts.use });
+    if (parts.copy !== undefined && !events.some((event) => event.start < copy.length)) missed.push({ script, copy: parts.copy });
+  }
+  assert.deepEqual(missed, []);
 });
