@@ -110,7 +110,7 @@ test('repo/missing-security-policy warns when no policy exists', async (t) => {
   const result = await scanTree(t, { 'package.json': '{"name": "demo"}\n' });
   const findings = byRule(result, 'repo/missing-security-policy');
   assert.equal(findings.length, 1);
-  assert.equal(findings[0].file, null);
+  assert.equal(findings[0].file, '.');
   assert.equal(findings[0].severity, 'warning');
   assert.match(findings[0].message, /No SECURITY.md/);
 });
@@ -358,4 +358,32 @@ test('repo/committed-dotenv still flags localhost URLs with a password and rando
     const result = await scanTree(t, { '.env': `PASSWORD=${value}\n` });
     assert.equal(byRule(result, 'repo/committed-dotenv').length, 1, value);
   }
+});
+
+test('repo/missing-security-policy recognizes README extensions beyond markdown', async (t) => {
+  for (const name of ['README.rst', 'README.txt', 'README.mdown', 'README.mkd', 'README.markdown', 'README.adoc', 'README']) {
+    const result = await scanTree(t, { [name]: 'A project without policy text.\n', 'package.json': '{}\n' });
+    const findings = byRule(result, 'repo/missing-security-policy');
+    assert.equal(findings.length, 1, name);
+    assert.equal(findings[0].file, name, name);
+  }
+});
+
+test('repo/missing-security-policy is satisfied by disclosure documentation inside the README', async (t) => {
+  for (const [name, text] of [
+    ['README.md', '# demo\n\n## Security\n\nPlease report vulnerabilities privately.\n'],
+    ['README.md', '# demo\n\nTo report a vulnerability, email the maintainers.\n'],
+    ['README.md', '# demo\n\nWe practice responsible disclosure.\n'],
+    ['README.rst', 'Security\n========\n\nContact the team.\n'],
+    ['README.rst', 'demo\n====\n\nReporting a security issue: mail the list.\n'],
+    ['README.txt', 'security policy: report privately\n'],
+  ]) {
+    const result = await scanTree(t, { [name]: text, 'package.json': '{}\n' });
+    assert.equal(byRule(result, 'repo/missing-security-policy').length, 0, `${name}: ${text.slice(0, 40)}`);
+  }
+});
+
+test('repo/missing-security-policy still warns for a README without disclosure content', async (t) => {
+  const result = await scanTree(t, { 'README.md': '# demo\n\nA nice project.\n', 'package.json': '{}\n' });
+  assert.equal(byRule(result, 'repo/missing-security-policy').length, 1);
 });
