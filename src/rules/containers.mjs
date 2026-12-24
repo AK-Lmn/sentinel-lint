@@ -11,6 +11,7 @@ import {
   imageRepositoryMatchesPrefix,
   parseImageReference,
 } from '../image-ref.mjs';
+import { isDockerfile } from '../surfaces.mjs';
 import { reportFindingLimit } from './helpers.mjs';
 import { DANGEROUS_CAPABILITIES } from './kubernetes.mjs';
 import { maskShellQuotes, remoteShellMatches } from './remote-shell.mjs';
@@ -18,18 +19,14 @@ import { unclearRemoteShell } from './shell-safety.mjs';
 import { YAML_TRUE_WORDS, readYamlFile } from './yaml-file.mjs';
 import { firstAtLeast, lowerText, mapEntries, readYaml, resolveNode, scalarNode, scalarOffset, visitEntries } from './yaml-reader.mjs';
 
+export { isDockerfile };
+
 const DOCS = 'docs/rules.md#';
 const OWASP_MISCONFIGURATION = 'A05:2021-Security Misconfiguration';
 const OWASP_INTEGRITY = 'A08:2021-Software and Data Integrity Failures';
 
 function textLines(text) {
   return String(text).split('\n').map((line) => (line.endsWith('\r') ? line.slice(0, -1) : line));
-}
-
-/** True for Dockerfile, Dockerfile.prod and names ending in .dockerfile. */
-export function isDockerfile(file) {
-  const name = String(file?.name ?? '').toLowerCase();
-  return name === 'dockerfile' || name.startsWith('dockerfile.') || name.endsWith('.dockerfile');
 }
 
 /** True for compose YAML files such as compose.yml or docker-compose.yaml. */
