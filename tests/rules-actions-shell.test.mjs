@@ -345,3 +345,20 @@ test('actions/expression-dataflow reads on and is incomplete when something neve
 test('actions/expression-dataflow follows text that a command gets by name', async (t) => {
   await reports(t, ['x=$([[ "$T" =~ (.*) ]]; echo "${BASH_REMATCH[1]}")\ntar $x', 'x=$([ -n "$T" ] && printenv T)\ntar $x']);
 });
+
+test('actions/expression-dataflow accepts a choice between fixed words', async (t) => {
+  await accepts(t, [
+    'x=$(case "$T" in *bug*|fix) echo bug;; *) echo other;; esac)\ntar $x',
+    'x=$(if [ "$T" = bug ]; then echo 1; else echo 0; fi)\n[[ $x -eq 1 ]]',
+    'x=$(\n  if [[ "$T" == a* && "$T" != b ]]; then\n    printf \'%s\\n\' bug\n  else\n    echo other\n  fi\n)\ntar $x',
+  ]);
+  await reports(t, [
+    'x=$(if [ "$T" = bug ]; then echo 1; else echo 0; fi)\neval "$x"',
+    'x=$(case "$T" in *) echo "$T";; esac)\ntar $x',
+    'x=$(case "$T" in *) printenv T;; esac)\ntar $x',
+    'x=$(if [ -n "$T" ]; then echo a; fi; echo "$T")\ntar $x',
+    'echo() { printenv T; }\nx=$(if [ -n "$T" ]; then echo a; fi)\ntar $x',
+    'x=$(if [ -n "$T" ]; then echo "$(printenv T)"; fi)\ntar $x',
+    'x=$(if [ -n "$T" ]; then echo $_; fi)\ntar $x',
+  ]);
+});

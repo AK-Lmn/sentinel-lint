@@ -1475,6 +1475,47 @@ function namedUse(command, words, state) {
 }
 
 /**
+ * True when a substitution is made of `if` and `case` with plain tests, and
+ * every branch prints fixed words. Then the text only chose between them.
+ */
+function printsFixedWords(tokens, context) {
+  let inPattern = false;
+  let words = [];
+  const isFixed = (word) => {
+    const text = staticWordText(word);
+    return text !== null && !/[$`]/.test(text);
+  };
+  for (const token of [...tokens, { type: 'operator', operator: 'newline' }]) {
+    if (token.type === 'word') {
+      if (inPattern && words.length === 0 && unquotedStaticWordText(token) === 'esac') inPattern = false;
+      words.push(token);
+      if (words.length === 3 && unquotedStaticWordText(words[0]) === 'case' && unquotedStaticWordText(token) === 'in') {
+        inPattern = true;
+        words = [];
+      }
+      continue;
+    }
+    const { operator } = token;
+    if (inPattern) {
+      if (operator === ')') inPattern = false;
+      else if (operator !== '|' && operator !== 'newline') return false;
+      if (operator !== 'newline') words = [];
+      continue;
+    }
+    if (!['newline', ';', ';;', '&&', '||'].includes(operator)) return false;
+    while (words.length > 0 && ['if', 'then', 'elif', 'else', '!', 'fi', 'esac'].includes(unquotedStaticWordText(words[0]))) words.shift();
+    if (words.length > 0) {
+      const name = staticWordText(words[0]);
+      if (name === null || context.functionNames?.has(name)) return false;
+      if (!QUIET_COMMANDS.has(name) && !(ARGUMENT_COPIES.has(name) && words.every(isFixed))) return false;
+    }
+    words = [];
+    inPattern = operator === ';;';
+  }
+  return true;
+}
+
+/**
  * How attacker text reaches the output of one command substitution. It counts
  * as the attacker's own text unless the whole substitution was understood and
  * every command that gets the text prints something of its own.
@@ -1494,7 +1535,10 @@ function outputTaint({ tokens, unread }, state, context, depth) {
   }
   if (strongest === null) return { found: null, incomplete };
   const commands = unread === true ? null : plainCommands(tokens);
-  if (commands === null) return { found: { ...strongest, level: 'full' }, incomplete };
+  if (commands === null) {
+    const fixed = unread !== true && printsFixedWords(tokens, context);
+    return { found: { ...strongest, level: fixed ? 'weak' : 'full' }, incomplete };
+  }
 
   let found = null;
   let piped = null;
