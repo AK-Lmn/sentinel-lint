@@ -654,6 +654,37 @@ alias or a `<<` merge key. Helm templates are not rendered, but a `path` that co
 from one is reported, because the volume is there with any value. The rule reports
 at most 100 findings per file.
 
+## k8s/dangerous-linux-capabilities
+
+- Severity: error
+- CWE: CWE-250
+- Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
+
+Reports each of these capabilities in `securityContext.capabilities.add` of a
+container: `ALL`, `SYS_ADMIN`, `NET_ADMIN`, `SYS_PTRACE`, `SYS_MODULE` and
+`DAC_OVERRIDE`. Lower case names and a `CAP_` prefix are recognized. Covers
+`containers`, `initContainers` and `ephemeralContainers` of `Pod`, `Deployment`,
+`DaemonSet`, `StatefulSet`, `Job` and `CronJob`, including items of a `List`.
+
+```yaml
+kind: Pod
+spec:
+  containers:
+  - name: app
+    securityContext:
+      capabilities:
+        drop: [ALL]
+        add:
+        - SYS_ADMIN # finding
+        - NET_BIND_SERVICE # clean
+```
+
+The same names under `drop` stay clean, and so do other capabilities, comments,
+block scalar text and lists outside a container `securityContext`. The list can be
+written in any YAML form: block, flow, JSON, an alias or a `<<` merge key. Helm
+templates are not rendered, so a templated name is not reported. The rule reports at
+most 100 findings per file.
+
 ## circleci/mutable-orb
 
 - Severity: warning

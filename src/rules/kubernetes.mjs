@@ -534,7 +534,46 @@ export const hostPathVolumeRule = defineRule({
   },
 });
 
+const DANGEROUS_CAPABILITIES = new Set([
+  'ALL', 'SYS_ADMIN', 'NET_ADMIN', 'SYS_PTRACE', 'SYS_MODULE', 'DAC_OVERRIDE',
+]);
+
+/** The capability a list item names, without the optional CAP_ prefix. */
+function capabilityName(node) {
+  return (scalarNode(node)?.value ?? '').toUpperCase().replace(/^CAP_/, '');
+}
+
+export const dangerousLinuxCapabilitiesRule = defineRule({
+  id: 'k8s/dangerous-linux-capabilities',
+  title: 'Kubernetes container adds a dangerous Linux capability',
+  category: 'k8s',
+  severity: 'error',
+  cwe: 'CWE-250',
+  owasp: ['A05:2021-Security Misconfiguration'],
+  docsUrl: `${DOCS}k8sdangerous-linux-capabilities`,
+  rationale:
+    'Capabilities such as SYS_ADMIN or SYS_MODULE give a container much of the power of root on its node. A compromised workload can use them to change the kernel or network of the node, read the memory of other processes or leave the container.',
+  fix: 'Remove the capability from capabilities.add. Set drop: [ALL] and add back only narrow capabilities the workload needs, such as NET_BIND_SERVICE.',
+  appliesTo: KUBERNETES_GLOBS,
+  check(ctx) {
+    // Many containers can share one list through an alias. It is read once.
+    const lists = new Set();
+    return checkPodSpecs(ctx, WORKLOAD_KINDS, [...CONTAINER_KEYS, 'securityContext', 'capabilities', 'add'], (spec, settings, _add, addAt) => {
+      for (const context of containerContexts(settings, spec)) {
+        for (const list of follow(settings, context, ['capabilities', 'add'])) {
+          if (list?.kind !== 'seq' || lists.has(list)) continue;
+          lists.add(list);
+          for (const item of list.items) {
+            const name = capabilityName(item);
+            if (DANGEROUS_CAPABILITIES.has(name)) addAt(item, `This container adds the ${name} capability. Remove it and add only the narrow capabilities the workload needs.`);
+          }
+        }
+      }
+    });
+  },
+});
+
 export const kubernetesRules = Object.freeze([
   privilegedContainerRule, hostNetworkEnabledRule, allowPrivilegeEscalationRule, runAsRootUserRule,
-  hostPathVolumeRule,
+  hostPathVolumeRule, dangerousLinuxCapabilitiesRule,
 ]);

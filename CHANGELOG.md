@@ -7,6 +7,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 ### Added
 
 - Added `k8s/host-path-volume`, which reports Kubernetes workloads that mount a path of their node. Contributed by [@aaditya755](https://github.com/aaditya755) in [#60](https://github.com/draarivpatel-ui/sentinel-lint/pull/60).
+- Added `k8s/dangerous-linux-capabilities`, which reports Kubernetes containers that add capabilities such as `SYS_ADMIN` or `ALL`. Contributed by [@aaditya755](https://github.com/aaditya755) in [#61](https://github.com/draarivpatel-ui/sentinel-lint/pull/61).
 
 ## [0.5.1] - 2026-12-24
 
