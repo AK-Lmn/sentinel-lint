@@ -1136,6 +1136,26 @@ function isPlainGhLookup(args) {
   return filters.length === 1 && isPlainJqFilter(filters[0]);
 }
 
+/** True for a jq command that prints lengths, so numbers and nothing else. */
+function isJqCount(args) {
+  let filter = null;
+  for (let index = 0; index < args.length; index += 1) {
+    const text = args[index];
+    if (text === '--arg' || text === '--argjson') {
+      // The value is data for the filter. The name has to be fixed.
+      if ((args[index + 1] ?? null) === null || index + 2 >= args.length) return false;
+      index += 2;
+    } else if (text === null) {
+      return false;
+    } else if (text.startsWith('-')) {
+      if (!/^(?:-[Mcenrs]+|--(?:compact-output|exit-status|monochrome-output|null-input|raw-output|slurp))$/.test(text)) return false;
+    } else {
+      filter ??= text;
+    }
+  }
+  return filter !== null && /(?:^|\|)\s*length\s*$/.test(filter) && isPlainJqFilter(filter);
+}
+
 function isPlainGitLookup(args) {
   const [command, ...options] = args[0] === '-C' ? args.slice(2) : args;
   if (command === 'merge-base') return true;
@@ -1171,6 +1191,7 @@ function commandOutputKind(command, words, context) {
   const plain =
     (baseName === 'gh' && isPlainGhLookup(args)) ||
     (baseName === 'git' && isPlainGitLookup(args)) ||
+    (baseName === 'jq' && isJqCount(args)) ||
     (baseName === 'date' && isPlainDate(args));
   return plain ? 'plain' : 'other';
 }
