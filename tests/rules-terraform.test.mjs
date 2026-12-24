@@ -101,3 +101,17 @@ resource "aws_s3_bucket_acl" "c" { acl = "public-read" }
   });
   assert.deepEqual(byRule(result, RULE_ID).map((f) => [f.line, f.column]), [[1, 52], [7, 3], [9, 36]]);
 });
+
+test('reports a public ACL that goes to a module or an object', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `module "bucket" {
+  source = "terraform-aws-modules/s3-bucket/aws"
+  acl    = "public-read"
+}
+resource "aws_s3_object" "page" {
+  acl = "public-read"
+}
+`,
+  });
+  assert.deepEqual(byRule(result, RULE_ID).map((f) => f.line), [3, 6]);
+});

@@ -1377,9 +1377,11 @@ resource "aws_s3_bucket_public_access_block" "example" {
 ```
 
 Remove public ACLs and enable S3 Block Public Access. Keep buckets private and
-grant access only through explicitly authorized policies. Values that come from a
-variable or an expression are not resolved. Comments and heredoc text are
-skipped. Findings are capped at 100 per file.
+grant access only through explicitly authorized policies. The ACL values are
+reported in every block, because modules, objects and S3-compatible storage
+take the same ones. Values that come from a variable or an expression are not
+resolved. Comments and heredoc text are skipped. Findings are capped at 100 per
+file.
 
 ## Adding a rule
 
