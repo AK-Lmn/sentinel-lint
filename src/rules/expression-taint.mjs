@@ -72,134 +72,159 @@ export function assignmentInfo(word) {
   return { name: match[1], word };
 }
 
-function captureCommandSubstitution(text, dollarIndex, baseOffset, budget = null) {
-  let cursor = dollarIndex + 2;
-  let depth = 1;
-  let quote = null;
-  let escaped = false;
-  const innerStart = cursor;
+/** Text nested deeper than this counts as text that was not read. */
+const MAX_NESTING = 64;
+const RESERVED_WORD_RE = /(?:case|esac|then|do|else|elif|if|while|until|time)(?=[\s;&|()<>]|$)|[!{](?=\s)/y;
 
+/**
+ * The functions below find the end of one quoted or nested piece of shell
+ * text. They follow the quotes, the nesting, the comments and the case patterns
+ * that the shell itself follows, and return -1 when the piece never closes.
+ */
+function endOfEscaped(text, index, close, budget) {
+  let cursor = index;
   while (cursor < text.length) {
-    if (!spendBudget(budget)) return null;
-    const char = text[cursor];
-    if (quote !== null) {
-      if (escaped) {
-        escaped = false;
-      } else if (char === '\\' && quote !== "'") {
-        escaped = true;
-      } else if (char === quote) {
-        quote = null;
-      }
-      cursor += 1;
-      continue;
-    }
-    if (char === "'" || char === '"') {
-      quote = char;
-      cursor += 1;
-      continue;
-    }
-    if (char === '\\') {
-      cursor += char === '\n' ? 1 : 2;
-      continue;
-    }
-    if (char === '(') {
-      depth += 1;
-      cursor += 1;
-      continue;
-    }
-    if (char === ')') {
-      depth -= 1;
-      if (depth === 0) {
-        return {
-          inner: text.slice(innerStart, cursor),
-          innerStart: baseOffset + innerStart,
-          endIndex: cursor + 1,
-        };
-      }
-      cursor += 1;
-      continue;
-    }
-    cursor += 1;
+    if (!spendBudget(budget)) return -1;
+    if (text[cursor] === close) return cursor + 1;
+    cursor += text[cursor] === '\\' ? 2 : 1;
   }
-  return null;
+  return -1;
 }
 
-function captureBacktickSubstitution(text, tickIndex, baseOffset, budget = null) {
-  let cursor = tickIndex + 1;
-  const innerStart = cursor;
+function endOfSingleQuotes(text, index, budget) {
+  const end = text.indexOf("'", index);
+  return end === -1 || !spendBudget(budget, end - index + 1) ? -1 : end + 1;
+}
+
+/** The end of the expansion that starts here, or 0 when none does. */
+function endOfExpansion(text, index, budget, depth, inDouble) {
+  if (text[index] === '`') return endOfEscaped(text, index + 1, '`', budget);
+  if (text[index] !== '$') return 0;
+  if (text[index + 1] === '(') return endOfSubstitution(text, index + 2, budget, depth + 1);
+  if (text[index + 1] === '{') return endOfBraces(text, index + 2, budget, depth + 1, inDouble);
+  if (text[index + 1] === "'" && !inDouble) return endOfEscaped(text, index + 2, "'", budget);
+  return 0;
+}
+
+function endOfDoubleQuotes(text, index, budget, depth) {
+  let cursor = index;
   while (cursor < text.length) {
-    if (!spendBudget(budget)) return null;
+    if (!spendBudget(budget)) return -1;
+    if (text[cursor] === '"') return cursor + 1;
     if (text[cursor] === '\\') {
       cursor += 2;
       continue;
     }
-    if (text[cursor] === '`') {
-      return {
-        inner: text.slice(innerStart, cursor),
-        innerStart: baseOffset + innerStart,
-        endIndex: cursor + 1,
-      };
-    }
-    cursor += 1;
+    const end = endOfExpansion(text, cursor, budget, depth, true);
+    if (end === -1) return -1;
+    cursor = end === 0 ? cursor + 1 : end;
   }
-  return null;
+  return -1;
 }
 
-function captureBracedVariable(text, dollarIndex, budget = null) {
-  if (!text.startsWith('${', dollarIndex)) return null;
-  const nameStart = dollarIndex + 2;
-  if (!isVariableStart(text[nameStart]) || !spendBudget(budget)) return null;
-  let cursor = nameStart + 1;
-  while (isVariablePart(text[cursor])) {
-    if (!spendBudget(budget)) return null;
-    cursor += 1;
-  }
-  const name = text.slice(nameStart, cursor);
-  const nameEnd = cursor;
-  const operator = /^:?\+/.exec(text.slice(cursor, cursor + 2));
-  const alternativeStart = operator === null ? null : cursor + operator[0].length;
-  let depth = 1;
-  let quote = null;
-  let escaped = false;
+/** The end of a quoted piece or an expansion that starts here, or 0. */
+function endOfPiece(text, index, budget, depth) {
+  if (text[index] === "'") return endOfSingleQuotes(text, index + 1, budget);
+  if (text[index] === '"') return endOfDoubleQuotes(text, index + 1, budget, depth);
+  return endOfExpansion(text, index, budget, depth, false);
+}
+
+const WORD_OPERATOR_RE = /[!#]?(?:\w+|[@*])(?:\[[@*\w]*\])?:?[-+=?]/y;
+
+/** From behind `${`. In double quotes, a single quote is an ordinary character unless a pattern follows. */
+function endOfBraces(text, index, budget, depth, inDouble) {
+  if (depth > MAX_NESTING) return -1;
+  WORD_OPERATOR_RE.lastIndex = index;
+  const literalQuotes = inDouble && WORD_OPERATOR_RE.test(text);
+  let cursor = index;
   while (cursor < text.length) {
-    if (!spendBudget(budget)) return null;
+    if (!spendBudget(budget)) return -1;
     const char = text[cursor];
-    if (quote !== null) {
-      if (escaped) {
-        escaped = false;
-      } else if (char === '\\') {
-        escaped = true;
-      } else if (char === quote) {
-        quote = null;
-      }
-      cursor += 1;
-      continue;
-    }
-    if (char === "'" || char === '"') {
-      quote = char;
-      cursor += 1;
-      continue;
-    }
-    if (text.startsWith('${', cursor)) {
-      depth += 1;
+    if (char === '}') return cursor + 1;
+    if (char === '\\') {
       cursor += 2;
       continue;
     }
-    if (char === '}') {
-      depth -= 1;
-      if (depth === 0) {
-        return {
-          name,
-          endIndex: cursor + 1,
-          alternativeStart,
-          // ${NAME@P} expands the value like a prompt, which runs its $(command).
-          prompt: /[@[]/.test(text[nameEnd]) && text.startsWith('@P', cursor - 2),
-        };
+    const end = char === "'" && literalQuotes ? 0 : endOfPiece(text, cursor, budget, depth);
+    if (end === -1) return -1;
+    cursor = end === 0 ? cursor + 1 : end;
+  }
+  return -1;
+}
+
+/** From behind `$(`. */
+function endOfSubstitution(text, index, budget, depth) {
+  if (depth > MAX_NESTING) return -1;
+  const arithmetic = text[index] === '(';
+  const cases = [];
+  let parentheses = 1;
+  let cursor = index;
+  let wordStart = true;
+  let commandStart = true;
+  while (cursor < text.length) {
+    if (!spendBudget(budget)) return -1;
+    const char = text[cursor];
+    if (char === '\\') {
+      if (text[cursor + 1] !== '\n') wordStart = commandStart = false;
+      cursor += 2;
+      continue;
+    }
+    if (char === '#' && wordStart && !arithmetic) {
+      const end = text.indexOf('\n', cursor);
+      if (end === -1 || !spendBudget(budget, end - cursor)) return -1;
+      cursor = end;
+      continue;
+    }
+    if (/[\s;&|<>()]/.test(char)) {
+      wordStart = true;
+      if (char !== ' ' && char !== '\t' && char !== '<' && char !== '>') commandStart = true;
+      cursor += 1;
+      if (char === '(') parentheses += 1;
+      // The parenthesis behind a case pattern closes nothing.
+      if (char === ')' && cases[cases.length - 1] !== parentheses) parentheses -= 1;
+      if (parentheses === 0) return cursor;
+      continue;
+    }
+    if (wordStart && commandStart && !arithmetic) {
+      RESERVED_WORD_RE.lastIndex = cursor;
+      const reserved = RESERVED_WORD_RE.exec(text);
+      if (reserved !== null) {
+        if (reserved[0] === 'case') cases.push(parentheses);
+        if (reserved[0] === 'esac') cases.pop();
+        commandStart = reserved[0] !== 'case' && reserved[0] !== 'esac';
+        cursor += reserved[0].length;
+        continue;
       }
     }
-    cursor += 1;
+    wordStart = commandStart = false;
+    const end = endOfPiece(text, cursor, budget, depth);
+    if (end === -1) return -1;
+    cursor = end === 0 ? cursor + 1 : end;
   }
-  return null;
+  return -1;
+}
+
+/**
+ * `${NAME...}` at a dollar sign. `end` is -1 when it never closes. `wordStart`
+ * is where the word of `${NAME:-word}`, `${NAME:+word}` and the like starts.
+ */
+function captureBracedVariable(text, dollarIndex, budget, inDouble) {
+  const name = /\$\{(\w+|[@*])/y;
+  name.lastIndex = dollarIndex;
+  const match = name.exec(text);
+  if (match === null || !spendBudget(budget, match[0].length)) return null;
+  const nameEnd = name.lastIndex;
+  const operator = /^(?::?([-+=])|(\/)\/?)/.exec(text.slice(nameEnd, nameEnd + 2));
+  const end = endOfBraces(text, dollarIndex + 2, budget, 0, inDouble);
+  return {
+    name: match[1],
+    nameEnd,
+    end,
+    operator: operator?.[1] ?? operator?.[2] ?? null,
+    wordStart: operator === null ? null : nameEnd + operator[0].length,
+    // ${NAME@P} expands the value like a prompt, which runs its $(command).
+    prompt: end !== -1 && /[@[]/.test(text[nameEnd]) && text.startsWith('@P', end - 3),
+  };
 }
 
 function captureSimpleVariable(text, dollarIndex, budget = null) {
@@ -244,14 +269,21 @@ function chargeAnalysisWork(context, amount = 1) {
 /**
  * Lex POSIX-like shell source. Offsets are zero-based positions in the
  * original script passed by the caller; recursive command substitutions use
- * the same coordinate system. `doubleBrackets` says that the shell has `[[`.
+ * the same coordinate system.
+ *
+ * `doubleBrackets` says that the shell has `[[`. `line` is for one line of a
+ * script, where an expansion can stay open. `word` is for the word in
+ * `${NAME:+word}`, `plain` or between `double` quotes: it has no comments and
+ * no operators. A substitution that never closes takes the rest of the text
+ * and is marked as `unread`.
  */
-export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], budget = null, doubleBrackets = true) {
+export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], budget = null, options = {}) {
+  const { doubleBrackets = true, line = false, word: wordMode = null } = options;
   const text = String(input);
   if (budget === null) budget = { remaining: 50000 };
   const tokens = [];
   let index = 0;
-  let quote = null;
+  let quote = wordMode === 'double' ? '"' : null;
   let current = null;
 
   function ensureWord() {
@@ -287,8 +319,30 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
     current = null;
   }
 
-  function atWordStart() {
-    return current === null || current.parts.length === 0;
+  function addSubstitution(start, end, unread) {
+    if (depth >= 8) {
+      diagnostics.push({ code: 'shell-parser-depth-limit', message: 'shell parser recursion limit reached; nested command substitution was not analyzed' });
+      return;
+    }
+    addPart({
+      kind: 'substitution',
+      start: baseOffset + index,
+      end: baseOffset + end,
+      quoted: quote === '"' ? 'double' : 'unquoted',
+      unread,
+      tokens: lexShell(text.slice(start, unread ? end : end - 1), baseOffset + start, depth + 1, diagnostics, budget, { doubleBrackets }),
+    });
+  }
+
+  /** The expansions in the word of `${NAME:-word}`, which can end up in the value. */
+  function addWordParts(start, end, replacement) {
+    const inner = lexShell(text.slice(start, end), baseOffset + start, depth + 1, diagnostics, budget, { doubleBrackets, word: quote === '"' ? 'double' : 'plain' });
+    let inValue = !replacement;
+    for (const part of inner.flatMap((token) => token.parts)) {
+      // In ${NAME/pattern/text}, only the text does.
+      if (part.kind === 'literal') inValue ||= part.text.includes('/');
+      else if (inValue) addPart(quote === '"' ? { ...part, quoted: 'double' } : part);
+    }
   }
 
   while (index < text.length) {
@@ -328,6 +382,11 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
       continue;
     }
 
+    if (char === '"' && wordMode === 'double') {
+      index += 1;
+      continue;
+    }
+
     if (char === '"' && quote !== "'") {
       const word = ensureWord();
       word.hadQuote = true;
@@ -336,7 +395,7 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
       continue;
     }
 
-    if (quote === null && (char === ' ' || char === '\t' || char === '\r')) {
+    if (quote === null && (char === ' ' || char === '\t' || char === '\r' || (char === '\n' && wordMode !== null))) {
       finishWord();
       index += 1;
       continue;
@@ -349,12 +408,12 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
       continue;
     }
 
-    if (quote === null && char === '#' && atWordStart()) {
+    if (quote === null && char === '#' && current === null && wordMode === null) {
       while (index < text.length && text[index] !== '\n') index += 1;
       continue;
     }
 
-    if (quote === null) {
+    if (quote === null && wordMode === null) {
       const two = text.slice(index, index + 2);
       const three = text.slice(index, index + 3);
       if (three === '<<-') {
@@ -379,53 +438,37 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
 
     if (char === '$' && quote !== "'") {
       if (text.startsWith('$(', index)) {
-        const capture = captureCommandSubstitution(text, index, baseOffset, budget);
-        if (capture !== null) {
-          if (depth >= 8) {
-            diagnostics.push({ code: 'shell-parser-depth-limit', message: 'shell parser recursion limit reached; nested command substitution was not analyzed' });
-          } else {
-            const innerTokens = lexShell(capture.inner, capture.innerStart, depth + 1, diagnostics, budget, doubleBrackets);
-            addPart({
-              kind: 'substitution',
-              start: baseOffset + index,
-              end: baseOffset + capture.endIndex,
-              quoted: quote === '"' ? 'double' : 'unquoted',
-              tokens: innerTokens,
-            });
-          }
-          index = capture.endIndex;
+        const end = endOfSubstitution(text, index + 2, budget, 0);
+        if (end !== -1 || !line) {
+          addSubstitution(index + 2, end === -1 ? text.length : end, end === -1);
+          index = end === -1 ? text.length : end;
           continue;
         }
       }
 
-      if (text.startsWith('${', index)) {
-        const capture = captureBracedVariable(text, index, budget);
-        if (capture !== null) {
-          const alternative = capture.alternativeStart;
-          if (alternative !== null && depth < 8) {
-            // ${NAME:+word} never prints NAME itself, only the word.
-            addPart({ kind: 'alternative', start: baseOffset + index, end: baseOffset + capture.endIndex });
-            const alternativeText = text.slice(alternative, capture.endIndex - 1);
-            // A single quote is an ordinary character between double quotes.
-            const inner = lexShell(quote === '"' ? alternativeText.replace(/'/g, ' ') : alternativeText, baseOffset + alternative, depth + 1, diagnostics, budget, doubleBrackets);
-            for (const part of inner.flatMap((token) => token.parts ?? [])) {
-              if (part.kind !== 'literal') addPart(quote === '"' ? { ...part, quoted: 'double' } : part);
-            }
-            index = capture.endIndex;
-            continue;
-          }
-          addPart({
-            kind: 'var',
-            name: capture.name,
-            start: baseOffset + index,
-            end: baseOffset + capture.endIndex,
-            quoted: quote === '"' ? 'double' : 'unquoted',
-            braced: true,
-            prompt: capture.prompt,
-          });
-          index = capture.endIndex;
+      if (quote === null && text[index + 1] === "'") {
+        const end = endOfEscaped(text, index + 2, "'", budget);
+        if (end !== -1) {
+          const word = ensureWord();
+          word.hadQuote = true;
+          word.hadEscape = true;
+          addLiteral(text.slice(index + 2, end - 1), index, end);
+          index = end;
           continue;
         }
+      }
+
+      const braced = captureBracedVariable(text, index, budget, quote === '"');
+      if (braced !== null) {
+        const { name, end, operator, wordStart } = braced;
+        const position = { start: baseOffset + index, end: baseOffset + (end === -1 ? braced.nameEnd : end) };
+        const readsWord = end !== -1 && wordStart !== null && depth < 8;
+        // ${NAME:+word} never prints NAME itself, only the word.
+        if (readsWord && operator === '+') addPart({ kind: 'alternative', ...position });
+        else addPart({ kind: 'var', name, ...position, quoted: quote === '"' ? 'double' : 'unquoted', braced: true, prompt: braced.prompt });
+        if (readsWord) addWordParts(wordStart, end - 1, operator === '/');
+        index = end === -1 ? braced.nameEnd : end;
+        continue;
       }
 
       const simple = captureSimpleVariable(text, index, budget);
@@ -451,21 +494,10 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
     }
 
     if (char === '`' && quote !== "'") {
-      const capture = captureBacktickSubstitution(text, index, baseOffset, budget);
-      if (capture !== null) {
-        if (depth >= 8) {
-          diagnostics.push({ code: 'shell-parser-depth-limit', message: 'shell parser recursion limit reached; nested command substitution was not analyzed' });
-        } else {
-          const innerTokens = lexShell(capture.inner, capture.innerStart, depth + 1, diagnostics, budget, doubleBrackets);
-          addPart({
-            kind: 'substitution',
-            start: baseOffset + index,
-            end: baseOffset + capture.endIndex,
-            quoted: quote === '"' ? 'double' : 'unquoted',
-            tokens: innerTokens,
-          });
-        }
-        index = capture.endIndex;
+      const end = endOfEscaped(text, index + 1, '`', budget);
+      if (end !== -1 || !line) {
+        addSubstitution(index + 1, end === -1 ? text.length : end, end === -1);
+        index = end === -1 ? text.length : end;
         continue;
       }
     }
@@ -475,7 +507,8 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
   }
 
   finishWord();
-  return doubleBrackets ? markTestRegions(tokens) : tokens;
+  if (budget.remaining === 0) noteWorkLimit(diagnostics, budget);
+  return doubleBrackets && wordMode === null ? markTestRegions(tokens) : tokens;
 }
 
 function lineMap(text) {
@@ -504,7 +537,7 @@ function compoundHeredocOwner(words) {
 }
 
 function parseHeredocLine(lineText, budget = null, diagnostics = []) {
-  const tokens = lexShell(lineText, 0, 0, diagnostics, budget, false);
+  const tokens = lexShell(lineText, 0, 0, diagnostics, budget, { doubleBrackets: false, line: true });
   const commands = [];
   let current = { words: [], heredocs: [], pipesToNext: false };
   let pendingRedirection = null;
@@ -577,37 +610,50 @@ function pipelineFeedsPosixShell(commandText) {
   return parseHeredocLine(commandText).some((heredoc) => heredoc.shellFed);
 }
 
+/** A search for the first line with some text, from a line on. Many searches cost one pass. */
+function lineFinder(lines) {
+  const indexes = new Map();
+  return (withoutTabs, text, from) => {
+    if (!indexes.has(withoutTabs)) {
+      const byText = new Map();
+      for (const [index, line] of lines.entries()) {
+        const key = withoutTabs ? line.text.replace(/^\t+/, '') : line.text;
+        if (byText.has(key)) byText.get(key).push(index);
+        else byText.set(key, [index]);
+      }
+      indexes.set(withoutTabs, byText);
+    }
+    const found = indexes.get(withoutTabs).get(text) ?? [];
+    let low = 0;
+    let high = found.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (found[middle] < from) low = middle + 1;
+      else high = middle;
+    }
+    return found[low] ?? -1;
+  };
+}
+
 function extractHeredocs(script, budget = null, diagnostics = []) {
   const lines = lineMap(script);
   const heredocs = [];
-  const skipLines = new Set();
+  const findLine = lineFinder(lines);
 
   for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
-    if (skipLines.has(lineIndex)) continue;
     const line = lines[lineIndex];
     if (!line.text.includes('<<')) continue;
     const operators = parseHeredocLine(line.text, budget, diagnostics);
     if (operators.length === 0) continue;
 
     let nextBodyLine = lineIndex + 1;
-    let furthestMaskEndLine = lineIndex;
     for (const operator of operators) {
-      let closeIndex = lines.length;
-      for (let cursor = nextBodyLine; cursor < lines.length; cursor += 1) {
-        const candidate = lines[cursor].text;
-        const comparable = operator.stripTabs ? candidate.replace(/^\t+/, '') : candidate;
-        if (comparable === operator.delimiter) {
-          closeIndex = cursor;
-          break;
-        }
-      }
-
-      const bodyStartLine = nextBodyLine;
-      const maskEndLine = closeIndex < lines.length ? closeIndex : lines.length - 1;
-      const bodyStart = bodyStartLine < lines.length ? lines[bodyStartLine].start : script.length;
-      const contentEnd = closeIndex < lines.length ? lines[closeIndex].start : script.length;
-      const maskEnd = maskEndLine < lines.length ? lines[maskEndLine].end : script.length;
-      for (let skip = bodyStartLine; skip <= maskEndLine; skip += 1) skipLines.add(skip);
+      const closeIndex = findLine(operator.stripTabs, operator.delimiter, nextBodyLine);
+      // Text without an end is either no here-document, as in (( 1 << n )), or
+      // runs to the end of the script. So it is read both ways.
+      const closed = closeIndex !== -1;
+      if (!closed && !operator.shellFed) continue;
+      const bodyStart = nextBodyLine < lines.length ? lines[nextBodyLine].start : script.length;
       heredocs.push({
         delimiter: operator.delimiter,
         expands: !operator.quoted,
@@ -616,14 +662,13 @@ function extractHeredocs(script, budget = null, diagnostics = []) {
         commandText: line.text,
         shellFed: operator.shellFed,
         bodyStart,
-        contentEnd,
+        contentEnd: closed ? lines[closeIndex].start : script.length,
         maskStart: bodyStart,
-        maskEnd,
+        maskEnd: closed ? lines[closeIndex].end : bodyStart,
       });
-      furthestMaskEndLine = Math.max(furthestMaskEndLine, maskEndLine);
-      nextBodyLine = closeIndex < lines.length ? closeIndex + 1 : lines.length;
+      if (closed) nextBodyLine = closeIndex + 1;
     }
-    lineIndex = Math.max(lineIndex, furthestMaskEndLine);
+    lineIndex = nextBodyLine - 1;
   }
   return heredocs;
 }
@@ -1122,8 +1167,13 @@ function isPlainJqFilter(filter) {
   return path === 'length' || PLAIN_JSON_FIELDS.has(/([A-Za-z_]\w*)[^A-Za-z_]*$/.exec(path)?.[1]);
 }
 
-function isPlainGhLookup(args) {
+/** `startsTainted` tells whether attacker text comes first in an argument. */
+function isPlainGhLookup(args, startsTainted) {
   if (!GH_LOOKUPS.has(args[0])) return false;
+  // A whole address or host name would let the attacker's own server answer.
+  const isValue = (index) => /^(?:-[fFH]|--(?:field|raw-field|header))$/.test(args[index - 1] ?? '');
+  if (args.some((text) => text?.startsWith('--hostname'))) return false;
+  if (args[0] === 'api' && args.some((text, index) => startsTainted(index) && !isValue(index))) return false;
   const filters = [];
   for (let index = 1; index < args.length; index += 1) {
     const text = args[index];
@@ -1170,18 +1220,24 @@ function isPlainDate(args) {
     args.every((text, index) => text !== null || args[index - 1] === '-d' || args[index - 1] === '--date');
 }
 
+/** True when a tainted name or a substitution stands before all fixed text of a word. */
+function startsWithTaint(word, state) {
+  const first = word.parts.findIndex((part) => part.kind === 'literal');
+  return word.parts.slice(0, first === -1 ? undefined : first).some((part) => part.kind !== 'var' || state.get(part.name) !== undefined);
+}
+
 /**
  * What a command does with attacker text it gets: `plain` prints a number, a
  * hash or a fixed word instead of it, `arguments` and `input` copy it from
  * there. Any other command can print the text, so it counts as `other`.
  */
-function commandOutputKind(command, words, context) {
-  const { candidates, identityCertain, frameOps, prefixEnd } = command.classification;
-  if (candidates.length === 0) {
-    return frameOps.length === 1 && frameOps[0].kind === 'case' && prefixEnd === 1 ? 'plain' : 'other';
-  }
+function commandOutputKind(command, words, context, uses, state) {
+  const { candidates, identityCertain } = command.classification;
+  if (candidates.length !== 1 || identityCertain !== true) return 'other';
   const { commandName, baseName, effectiveIndex } = candidates[0];
-  if (candidates.length > 1 || identityCertain !== true || commandName === null || context.functionNames?.has(commandName)) return 'other';
+  if (commandName === null || context.functionNames?.has(commandName)) return 'other';
+  // GH_HOST="$NAME" gh ... changes who answers.
+  if (words.slice(0, effectiveIndex).some((word) => uses.has(word))) return 'other';
   const args = words.slice(effectiveIndex + 1).map(staticWordText);
   if (QUIET_COMMANDS.has(baseName)) return 'plain';
   if (ARGUMENT_COPIES.has(baseName)) return 'arguments';
@@ -1189,7 +1245,7 @@ function commandOutputKind(command, words, context) {
   if (baseName === 'grep' && !args.includes(null) && /^(?:--count|-[EFGPhisvwx]*c[EFGPhisvwx]*)$/.test(args[0] ?? '')) return 'plain';
   if (INPUT_COPIES.has(baseName)) return 'input';
   const plain =
-    (baseName === 'gh' && isPlainGhLookup(args)) ||
+    (baseName === 'gh' && isPlainGhLookup(args, (index) => startsWithTaint(words[effectiveIndex + 1 + index], state))) ||
     (baseName === 'git' && isPlainGitLookup(args)) ||
     (baseName === 'jq' && isJqCount(args)) ||
     (baseName === 'date' && isPlainDate(args));
@@ -1215,7 +1271,7 @@ function strongestUse(parts, state, context, depth) {
       const provenance = state.get(part.name);
       if (provenance !== undefined) found = strongerUse(found, { part, provenance, level: provenance.weak === true ? 'weak' : 'full' });
     } else if (part.kind === 'substitution' && depth < 8) {
-      const nested = outputTaint(part.tokens, state, context, depth + 1);
+      const nested = outputTaint(part, state, context, depth + 1);
       found = strongerUse(found, nested.found);
       incomplete ||= nested.incomplete;
     }
@@ -1224,34 +1280,71 @@ function strongestUse(parts, state, context, depth) {
   return { found, incomplete };
 }
 
+const PLAIN_LIST_OPERATORS = new Set(['newline', ';', '&&', '||', '|', '<', '>', '>>', '>|', '<>']);
+
 /**
- * How attacker text reaches the output of one command substitution. Only
- * commands that are known to print something of their own lower it, so an
- * unknown command, a loop or a copy inside the substitution keeps it.
+ * The commands of a substitution when it is a plain list of pipelines, or null.
+ * A group, a loop, a function, a here-document, a background command or text
+ * that was not read to its end can move input around in ways that are not
+ * followed here.
  */
-function outputTaint(tokens, state, context, depth) {
-  let found = null;
+function plainCommands(tokens) {
+  for (const [index, token] of tokens.entries()) {
+    if (token.type === 'word') {
+      // $_ is the last argument of the command before.
+      if (token.parts.some((part) => part.kind === 'var' && part.name === '_')) return null;
+      continue;
+    }
+    const beside = (at) => tokens[at]?.type === 'operator' && (at < index ? tokens[at].end === token.start : tokens[at].start === token.end) ? tokens[at].operator : null;
+    // In 2>&1, the word is a file descriptor and ends the command.
+    if (token.operator === '&' && beside(index - 1) === '>' && tokens[index + 1]?.type === 'word' && tokens[index + 2]?.type !== 'word') continue;
+    if (token.operator === '<<' && beside(index + 1) === '<') continue;
+    if (!PLAIN_LIST_OPERATORS.has(token.operator)) return null;
+  }
+  const commands = splitSimpleCommands(tokens);
+  return commands.every((command) => command.classification.frameOps.length === 0) ? commands : null;
+}
+
+/**
+ * How attacker text reaches the output of one command substitution. It counts
+ * as the attacker's own text unless the whole substitution was understood and
+ * every command that gets the text prints something of its own.
+ */
+function outputTaint({ tokens, unread }, state, context, depth) {
+  const uses = new Map();
+  let strongest = null;
   let incomplete = false;
+  for (const token of tokens) {
+    if (token.type !== 'word') continue;
+    const use = strongestUse(token.parts, state, context, depth);
+    incomplete ||= use.incomplete;
+    if (use.found === null) continue;
+    uses.set(token, use.found);
+    strongest = strongerUse(strongest, use.found);
+  }
+  if (strongest === null) return { found: null, incomplete };
+  const commands = unread === true ? null : plainCommands(tokens);
+  if (commands === null) return { found: { ...strongest, level: 'full' }, incomplete };
+
+  let found = null;
   let piped = null;
   const mixed = mergesErrorOutput(tokens);
-  for (const command of splitSimpleCommands(tokens)) {
+  for (const command of commands) {
     let fromArguments = null;
     let fromInput = null;
     for (const [index, item] of command.entries()) {
-      if (item.word === undefined) continue;
-      const use = strongestUse(item.word.parts, state, context, depth);
-      incomplete ||= use.incomplete;
-      if (use.found === null) continue;
+      const use = uses.get(item.word) ?? null;
+      if (use === null) continue;
       const hereString = item.type === 'redirection-target' && item.operator === '<' && command[index - 2]?.token?.operator === '<<';
-      if (hereString) fromInput = strongerUse(fromInput, use.found);
-      else fromArguments = strongerUse(fromArguments, item.type === 'word' ? use.found : { ...use.found, level: 'full' });
+      if (hereString) fromInput = strongerUse(fromInput, use);
+      else fromArguments = strongerUse(fromArguments, item.type === 'word' ? use : { ...use, level: 'full' });
     }
     fromInput = strongerUse(fromInput, piped);
     piped = null;
     const any = strongerUse(fromArguments, fromInput);
     if (any === null) continue;
     const words = command.filter((item) => item.type === 'word').map((item) => item.word);
-    const kind = commandOutputKind(command, words, context);
+    const kind = commandOutputKind(command, words, context, uses, state);
     let output = { ...any, level: 'full' };
     if (kind === 'plain' && !mixed) output = { ...any, level: 'weak' };
     else if (kind === 'arguments') output = fromArguments;
@@ -1721,6 +1814,7 @@ function analyzeTokens(tokens, state, events, context) {
     const resolved = commandResolution(words, classification);
     const isDoubleBracketTest = words.some((word) => word.testRegion === true && unquotedStaticWordText(word) === '[[');
     const testRoles = isDoubleBracketTest ? testCommandRoles(words) : null;
+    const shTestRoles = !isDoubleBracketTest && resolved.baseName === '[[' ? testCommandRoles(words) : null;
     const bracketVOperands = new Set();
     if (!isDoubleBracketTest && (resolved.baseName === '[' || resolved.baseName === 'test')) {
       for (let index = 0; index < words.length; index += 1) {
@@ -1810,6 +1904,12 @@ function analyzeTokens(tokens, state, events, context) {
           }
           continue;
         }
+        // Where sh is bash, as on Fedora, [[ is a test after all.
+        const shRole = shTestRoles?.get(wordIndex);
+        if (provenance.weak !== true && (shRole === 'arith-operand' || shRole === 'v-operand')) {
+          addEvent(events, part, provenance, 'test-expansion', null);
+          continue;
+        }
         if (bracketVOperands.has(wordIndex)) {
           if (provenance.weak !== true) addEvent(events, part, provenance, 'test-expansion', null);
           continue;
@@ -1848,12 +1948,9 @@ function analyzeTokens(tokens, state, events, context) {
   }
 }
 
+/** A name in a here-document. What follows it in `${NAME:-word}` is read on. */
 function scanHeredocVariable(text, dollarIndex, budget = null) {
-  if (text.startsWith('${', dollarIndex)) {
-    const capture = captureBracedVariable(text, dollarIndex, budget);
-    return capture;
-  }
-  return captureSimpleVariable(text, dollarIndex, budget);
+  return captureSimpleVariable(text, text[dollarIndex + 1] === '{' ? dollarIndex + 1 : dollarIndex, budget);
 }
 
 function analyzeShellText(text, initialState, events, options) {
@@ -1870,7 +1967,7 @@ function analyzeShellText(text, initialState, events, options) {
   }));
   const masked = maskHeredocBodies(text, heredocs);
   const doubleBrackets = options.doubleBrackets !== false;
-  const tokens = lexShell(masked, baseOffset, depth, diagnostics, lexBudget, doubleBrackets);
+  const tokens = lexShell(masked, baseOffset, depth, diagnostics, lexBudget, { doubleBrackets });
   analyzeTokens(tokens, initialState, events, {
     functionNames: definedFunctionNames(tokens),
     depth,

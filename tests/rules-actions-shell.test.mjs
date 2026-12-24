@@ -213,3 +213,54 @@ test('actions/expression-dataflow reports arithmetic and prompt expansion of att
   ]);
   await accepts(t, ['[[ $[ 1 ] == 1 && $T == a ]]', '[[ "${T#@P}" == x ]]', 'echo "${T@Q}"', '[[ $T == *[0-9] ]]']);
 });
+
+test('actions/expression-dataflow keeps text that goes through a group, a loop or a case', async (t) => {
+  const filters = [
+    '{ echo "## Notes"; cat; }', '{ :; cat; }', '(true; cat)', 'if true; then cat; fi', 'while true; do cat; break; done', 'case a in a) cat;; esac',
+    '{ gh api "x" --jq .id; cat; }',
+  ];
+  await reports(t, filters.flatMap((filter) => [
+    `x=$(echo "$T" | ${filter})\neval "echo $x"`,
+    `x=$(echo "$T" | ${filter})\n[[ $x -eq 1 ]]`,
+    `x="$(echo "$T" | ${filter})"\ntar $x`,
+  ]));
+});
+
+test('actions/expression-dataflow reads a # and quotes as the shell does', async (t) => {
+  await reports(t, [
+    'eval "echo \\"${T:+PR #1: $T}\\""',
+    'msg="${T:+Fixes #$T}"\neval "echo \\"$msg\\""',
+    "gh pr create ${T:+--body 'Closes #'$T}",
+    'bash -c "echo \'${T:+PR #1: $T}\'"',
+    'tar ${T:+x #$T}',
+    'echo hi >> ${T:+out #$T}',
+    '[[ ${T:+ #$T} -eq 1 ]]',
+    'x="${T:+$(echo \'#\' "$T")}"\ntar $x',
+    'x="${T:-it\'s}"\ntar $x',
+    'x=$(echo ""#"$T")\ntar $x',
+    'x=$(echo a # it\'s (\necho "$T")\ntar $x',
+    "x=$(printf $'\\'' ; echo \"$T\")\ntar $x",
+    'x=$(case a in a) echo "$T";; esac)\ntar $x',
+    'x=${NONE:-"$T"}\ntar $x',
+    'x=${NAME/a/$T}\ntar $x',
+  ]);
+  await accepts(t, ['gh pr create ${T:+--body "Closes #$T"}', 'x=$(echo a # $T\n)\ntar $x', 'x=${NAME//$T/}\ntar $x', 'echo "${T:-a # b}"']);
+});
+
+test('actions/expression-dataflow accepts a lookup only from a server the attacker cannot name', async (t) => {
+  await reports(t, [
+    'x=$(gh api "$T" --jq .id)\ntar $x',
+    'x=$(gh api --hostname "$T" x/y --jq .id)\ntar $x',
+    'x=$(GH_HOST="$T" gh api x/y --jq .id)\ntar $x',
+    'x=$(true "$T"; echo $_)\ntar $x',
+  ]);
+  await accepts(t, ['x=$(gh api "$BASE/$T" --jq .id)\ntar $x', 'x=$(gh api x/y -f "$T" --jq .id)\ntar $x']);
+});
+
+test('actions/expression-dataflow keeps the arithmetic checks where sh can be bash', async (t) => {
+  for (const options of [{ shell: 'sh' }, { container: 'fedora:41' }]) await reports(t, ['[[ "$T" -eq 1 ]]', '[[ -v "$T" ]]', '[[ -n a && "$T" -gt 1 ]]'], options);
+});
+
+test('actions/expression-dataflow reads the script behind a << that opens no here-document', async (t) => {
+  await reports(t, ['(( y = 1 << n ))\ntar $T', 'bash <<EOF\necho "$T"']);
+});
