@@ -27,7 +27,7 @@ test('repo/hardcoded-token flags Neon keys and generated database passwords', as
   const key = `napi_${'a1b2c3d4'.repeat(8)}`;
   const password = `npg_${'aB3dE6gH9kLm'}`;
   const result = await scanTree(t, {
-    '.env': `NEON_API_KEY=${key}\nDATABASE_URL=postgresql://owner:${password}@ep-quiet-sun-a1b2c3d4.eu-central-1.aws.neon.tech/app?sslmode=require\n`,
+    '.env': `NEON_API_KEY=${key}\nDATABASE_URL=postgresql://owner:${password}@ep-quiet-sun-a1b2c3d4.eu-central-1.aws.neon.tech/app?sslmode=require\nDATABASE_URL=postgresql://owner:npg_${'aBcDeFgHiJkL'}@ep-quiet-sun-a1b2c3d4.eu-central-1.aws.neon.tech/app\n`,
   });
   const findings = byRule(result, 'repo/hardcoded-token');
   assert.deepEqual(
@@ -35,6 +35,7 @@ test('repo/hardcoded-token flags Neon keys and generated database passwords', as
     [
       [1, 14, 'Neon API key'],
       [2, 33, 'Neon database password'],
+      [3, 33, 'Neon database password'],
     ],
   );
   assert.ok(!JSON.stringify(result.findings).includes(password));
@@ -47,6 +48,8 @@ test('repo/hardcoded-token leaves names that only start like a Neon key clean', 
       `napi_${'a1b2c3d4'.repeat(7)}`,
       'npg_connectionpool npg_CONNECTIONPOOL npg_12345678901234',
       'npg_aB3dE6 my_npg_aB3dE6gH9kLm',
+      'const npg_createClient = npg_httpClient2(npg_connectionPool2);',
+      `npg_${'aB3dE6gH9kLm'}aB3dE6gH9kLm`,
       'postgresql://owner:npg_your_password@ep-quiet-sun-a1b2c3d4.eu-central-1.aws.neon.tech/app',
     ].join('\n'),
   });
