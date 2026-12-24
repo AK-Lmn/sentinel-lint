@@ -539,6 +539,87 @@ const committedDotenv = defineRule({
   },
 });
 
+const TLS_ENV_ROOT_RE = /(?<![\w$])process\s*\.\s*env\b/g;
+const TLS_ENV_ASSIGN_RE =
+  /\s*(?:\.\s*NODE_TLS_REJECT_UNAUTHORIZED|\[\s*(['"`])NODE_TLS_REJECT_UNAUTHORIZED\1\s*\])\s*=(?!=)\s*(?:'0'|"0"|`0`|0(?![\d.a-zA-Z_$]))/y;
+const TLS_REJECT_PROP_RE = /(?<![\w.$])rejectUnauthorized\s*:\s*false\b/g;
+const TLS_REJECT_QUOTED_RE = /(['"])(?: {18}|rejectUnauthorized)\1\s*:\s*false\b/g;
+
+function previousNonSpaceChar(text, index) {
+  let at = index - 1;
+  while (at >= 0 && /\s/.test(text[at])) at -= 1;
+  return at >= 0 ? text[at] : '';
+}
+
+const tlsRejectUnauthorizedFalse = defineRule({
+  id: 'repo/tls-reject-unauthorized-false',
+  title: 'TLS certificate verification is disabled',
+  category: 'repo',
+  severity: 'error',
+  cwe: 'CWE-295',
+  docsUrl: DOCS + 'repotls-reject-unauthorized-false',
+  rationale:
+    'Setting NODE_TLS_REJECT_UNAUTHORIZED to 0 or rejectUnauthorized to false disables TLS certificate validation, allowing man-in-the-middle attackers to intercept or alter traffic with a forged or expired certificate.',
+  fix: 'Remove the override so TLS verification stays enabled. For internal or self-signed certificates, configure the trusted CA certificate via NODE_EXTRA_CA_CERTS or the ca TLS option instead.',
+  appliesTo: [...JS_GLOBS, ...MARKUP_GLOBS],
+  check(ctx) {
+    const component = ctx.file.ext === '.vue' || ctx.file.ext === '.svelte';
+    const noComments = component
+      ? maskJsSource(maskHtmlComments(ctx.text))
+      : isMarkupFile(ctx.file)
+        ? maskHtmlComments(ctx.text)
+        : maskJsSource(ctx.text);
+    const noStrings = component || !isMarkupFile(ctx.file)
+      ? maskJsSource(noComments, { strings: true })
+      : noComments;
+
+    const hits = [];
+    const seen = new Set();
+    const record = (index, message) => {
+      if (seen.has(index)) return;
+      seen.add(index);
+      hits.push({ index, message });
+    };
+
+    const envMessage =
+      'NODE_TLS_REJECT_UNAUTHORIZED is set to 0, disabling TLS certificate verification for the whole process. Remove it or pass the trusted CA with NODE_EXTRA_CA_CERTS.';
+    TLS_ENV_ROOT_RE.lastIndex = 0;
+    let match = TLS_ENV_ROOT_RE.exec(noStrings);
+    while (match !== null) {
+      TLS_ENV_ASSIGN_RE.lastIndex = match.index + match[0].length;
+      if (TLS_ENV_ASSIGN_RE.test(noComments)) record(match.index, envMessage);
+      match = TLS_ENV_ROOT_RE.exec(noStrings);
+    }
+
+    const propMessage =
+      'rejectUnauthorized is set to false, disabling TLS certificate verification. Keep it enabled and configure the trusted CA certificate with the ca option instead.';
+    for (const regex of [TLS_REJECT_PROP_RE, TLS_REJECT_QUOTED_RE]) {
+      regex.lastIndex = 0;
+      match = regex.exec(noStrings);
+      while (match !== null) {
+        const isQuoted = regex === TLS_REJECT_QUOTED_RE;
+        const validKey = !isQuoted || noComments.slice(match.index + 1, match.index + 19) === 'rejectUnauthorized';
+        if (validKey && previousNonSpaceChar(noStrings, match.index) !== '?') {
+          record(match.index, propMessage);
+        }
+        match = regex.exec(noStrings);
+      }
+    }
+
+    hits.sort((a, b) => a.index - b.index);
+    const findings = [];
+    for (const hit of hits) {
+      if (findings.length >= MAX_TOKENS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
+        break;
+      }
+      const { line, column } = positionAt(noComments, hit.index);
+      findings.push({ line, column, message: hit.message });
+    }
+    return findings;
+  },
+});
+
 export const repoRules = Object.freeze([
   hardcodedToken,
   dangerousEval,
@@ -546,4 +627,5 @@ export const repoRules = Object.freeze([
   childProcessInjection,
   missingSecurityPolicy,
   committedDotenv,
+  tlsRejectUnauthorizedFalse,
 ]);
