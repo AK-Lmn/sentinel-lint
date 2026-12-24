@@ -128,6 +128,7 @@ To see findings in the Security tab of your repository, follow the
 | [`k8s/host-path-volume`](docs/rules.md#k8shost-path-volume) | error | Kubernetes pod mounts a path of its node with a `hostPath` volume |
 | [`k8s/dangerous-linux-capabilities`](docs/rules.md#k8sdangerous-linux-capabilities) | error | Kubernetes container adds a capability such as `SYS_ADMIN`, `NET_ADMIN` or `ALL` |
 | [`k8s/proc-mount-unmasked`](docs/rules.md#k8sproc-mount-unmasked) | error | Kubernetes container sets `procMount: Unmasked` |
+| [`k8s/seccomp-profile-unconfined`](docs/rules.md#k8sseccomp-profile-unconfined) | error | Kubernetes security context disables seccomp filtering |
 | [`k8s/automount-service-account-token`](docs/rules.md#k8sautomount-service-account-token) | warning | Kubernetes pod spec sets `automountServiceAccountToken: true` |
 | [`circleci/mutable-orb`](docs/rules.md#circlecimutable-orb) | warning | CircleCI orb on `volatile`, a major-only version or no version |
 | [`mcp/plaintext-secret`](docs/rules.md#mcpplaintext-secret) | critical | Literal credential in an MCP manifest |

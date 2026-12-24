@@ -626,6 +626,34 @@ export const procMountUnmaskedRule = defineRule({
   },
 });
 
+export const seccompProfileUnconfinedRule = defineRule({
+  id: 'k8s/seccomp-profile-unconfined',
+  title: 'Kubernetes security context disables seccomp',
+  category: 'k8s',
+  severity: 'error',
+  cwe: 'CWE-250',
+  owasp: ['A05:2021-Security Misconfiguration'],
+  docsUrl: `${DOCS}k8sseccomp-profile-unconfined`,
+  rationale: 'An Unconfined seccomp profile disables system call filtering and exposes the workload to a wider range of kernel interfaces.',
+  fix: 'Set seccompProfile.type to RuntimeDefault or use Localhost with an approved profile.',
+  appliesTo: KUBERNETES_GLOBS,
+  check(ctx) {
+    const keys = [...CONTAINER_KEYS, 'securityContext', 'seccompProfile', 'type'];
+    return checkPodSpecs(ctx, [...POD_SPEC_PATHS.keys()], keys, (spec, settings, add) => {
+      const contexts = new Set([...follow(settings, spec, ['securityContext']), ...containerContexts(settings, spec)]);
+      for (const context of contexts) {
+        for (const profile of follow(settings, context, ['seccompProfile'])) {
+          for (const setting of settings.find(profile, 'type')) {
+            if (scalarNode(setting.value)?.value === 'Unconfined') {
+              add(setting, 'This security context disables seccomp filtering. Set seccompProfile.type to RuntimeDefault or Localhost with an approved profile.');
+            }
+          }
+        }
+      }
+    });
+  },
+});
+
 export const automountServiceAccountTokenRule = defineRule({
   id: 'k8s/automount-service-account-token',
   title: 'Kubernetes pod mounts a service account token',
@@ -650,5 +678,5 @@ export const automountServiceAccountTokenRule = defineRule({
 export const kubernetesRules = Object.freeze([
   privilegedContainerRule, hostNetworkEnabledRule, allowPrivilegeEscalationRule, runAsRootUserRule,
   hostPathVolumeRule, dangerousLinuxCapabilitiesRule, procMountUnmaskedRule,
-  shareProcessNamespaceRule, automountServiceAccountTokenRule,
+  shareProcessNamespaceRule, automountServiceAccountTokenRule, seccompProfileUnconfinedRule,
 ]);
