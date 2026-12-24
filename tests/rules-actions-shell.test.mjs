@@ -625,6 +625,14 @@ test('actions/expression-dataflow knows that ${NAME:=word} leaves a set name', a
   ]);
 });
 
+test('actions/expression-dataflow does not let printf -v or a subshell clear other text', async (t) => {
+  await reports(t, [
+    'x="$T"\nprintf -v x %s a\nread -r x < f\neval "$x"',
+    'x="$T"\nprintf -v x %s "$T"\nprintf -v x %s a\nread -r x < f\neval "$x"',
+    '( printf -v x %s "$T"; x="$T" )\nread -r x < f\neval "$x"',
+  ]);
+});
+
 test('actions/expression-dataflow reads the script that trap runs later', async (t) => {
   await reports(t, ['trap \'eval "$T"\' EXIT', 'trap -- \'bash -c "$T"\' EXIT', 'trap \'rm -rf $T\' EXIT']);
   await accepts(t, ['trap \'rm -rf "$T"\' EXIT', 'trap - EXIT', 'trap \'eval "$x"\' EXIT']);
