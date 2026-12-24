@@ -985,3 +985,31 @@ test('actions/self-hosted-runner-on-pr flags label object runners and ignores no
   );
   assert.equal(byRule(lookalikeLabel, 'actions/self-hosted-runner-on-pr').length, 0);
 });
+
+test('actions/self-hosted-runner-on-pr reads what a job condition compares', async (t) => {
+  const scan = async (condition) => {
+    const result = await scanTree(
+      t,
+      workflow(['on: [push, pull_request]', 'permissions: read-all', 'jobs:', '  test:', `    if: ${condition}`, '    runs-on: self-hosted', '    steps:']),
+    );
+    return byRule(result, 'actions/self-hosted-runner-on-pr').length;
+  };
+  for (const condition of [
+    "github.event_name != 'pull_request'",
+    "github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository",
+    '${{ !github.event.pull_request.head.repo.fork }}',
+    'github.event.pull_request.head.repo.fork == false',
+  ]) {
+    assert.equal(await scan(condition), 0, condition);
+  }
+  for (const condition of [
+    "github.event_name == 'pull_request'",
+    "${{ github.event_name == 'pull_request' }}",
+    "contains(github.event_name, 'pull')",
+    'github.event.pull_request.head.repo.full_name != github.repository',
+    "github.event_name == 'push' || github.actor == 'someone'",
+    'github.event.pull_request.head.repo.fork',
+  ]) {
+    assert.equal(await scan(condition), 1, condition);
+  }
+});

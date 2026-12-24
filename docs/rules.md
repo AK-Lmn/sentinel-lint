@@ -297,12 +297,16 @@ Flags workflows triggered by `pull_request` or `pull_request_target` when a job
 sets `runs-on` to `self-hosted`, either as a scalar string, inside a label
 array or under `runs-on.labels`. Self-hosted runners can keep workspace state,
 credentials and internal network reachability across runs, so running fork pull
-requests on them exposes persistent infrastructure to untrusted code. Jobs whose
-own `if` condition restricts execution using `github.event_name` or
-`github.event.pull_request.head.repo` (such as `if: github.event_name == 'push'`
-or `if: github.event.pull_request.head.repo.full_name == github.repository`) are
-skipped; step-level `if` conditions do not protect the job setup phase and are
-still reported.
+requests on them exposes persistent infrastructure to untrusted code.
+
+Jobs whose own `if` keeps strangers out are skipped, for example
+`if: github.event_name == 'push'`,
+`if: github.event.pull_request.head.repo.full_name == github.repository` or
+`if: ${{ !github.event.pull_request.head.repo.fork }}`. With `||`, every side
+needs such a comparison. `if: github.event_name == 'pull_request'` lets pull
+requests in and is reported, and so is an `if` on a step, as the job has already
+started then. Runner labels that come from a matrix and runners inside a called
+reusable workflow are not followed.
 
 ## agent/bidi-unicode-override
 

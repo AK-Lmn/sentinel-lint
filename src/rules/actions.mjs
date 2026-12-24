@@ -1242,24 +1242,19 @@ function findSelfHostedRunnerNodes(node) {
   return hits;
 }
 
+/** A comparison that keeps pull requests, or at least those from forks, out of a job. */
+const STRANGER_GUARD_RE =
+  /github\.event_name\s*(?:==\s*'(?!pull_request(?:_target)?')[^']*'|!=\s*'pull_request(?:_target)?')|github\.event\.pull_request\.head\.repo\.(?:full_name\s*==\s*github\.repository(?![\w.])|fork\s*==\s*false\b)|(?:^|[^=!<>])!\s*github\.event\.pull_request\.head\.repo\.fork\b(?!\s*[=!])|github\.repository\s*==\s*github\.event\.pull_request\.head\.repo\.full_name\b/i;
+
+/** True when every way through the job's own `if` has such a comparison. A form that is not known does not count. */
 function hasJobStrangerGuard(jobBody) {
-  for (const entry of mapEntries(jobBody, 'if')) {
+  return mapEntries(jobBody, 'if').some((entry) => {
     const scalar = yamlScalarNode(entry.value);
-    if (scalar === null || scalar.style === 'empty') continue;
+    if (scalar === null || scalar.style === 'empty') return false;
     const expressions = findExpressions(scalar.value);
-    const texts = expressions.length > 0 ? expressions.map((found) => found.text) : [scalar.value];
-    for (const expr of texts) {
-      for (const path of describeExpression(expr).paths) {
-        if (
-          startsWithPath(path, ['github', 'event_name']) ||
-          startsWithPath(path, ['github', 'event', 'pull_request', 'head', 'repo'])
-        ) {
-          return true;
-        }
-      }
-    }
-  }
-  return false;
+    const text = expressions.length === 1 ? expressions[0].text : scalar.value;
+    return !/!\s*\(/.test(text) && text.split('||').every((part) => STRANGER_GUARD_RE.test(part));
+  });
 }
 
 const selfHostedRunnerOnPr = defineRule({
