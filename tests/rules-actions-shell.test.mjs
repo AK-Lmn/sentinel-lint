@@ -378,3 +378,148 @@ test('actions/expression-dataflow still reads a strict here-document end before 
   assert.deepEqual(result.incomplete, []);
   assert.equal(byRule(result, 'actions/expression-dataflow').length, 1);
 });
+
+test('actions/expression-dataflow follows the output of a command into a shell', async (t) => {
+  await reports(t, [
+    'echo "$T" | bash',
+    'printf %s "$T" | sudo -E bash -s -- a',
+    'echo "$T" | tr a b | sh -ex',
+    'echo "$T" |\n  bash -o pipefail -',
+    'echo "$T" | bash /dev/stdin a',
+    'echo "$T" | source /dev/stdin',
+    '{ echo a; echo "$T"; } | bash',
+    '(echo "$T") | bash',
+    'if true; then echo "$T"; fi | bash',
+    'x+="$T"\necho "$x" | bash',
+    'eval "$(echo "$T")"',
+    'eval "$(jq -r .run <<< "$T" 2>/dev/null || true)"',
+    'x+="$T"\neval "$(echo "$x")"',
+    'bash -c "$(echo "$T")"',
+    'bash <(echo "$T")',
+    'bash -e <(echo "$T") a',
+    'source <(echo "$T")',
+    'bash < <(echo "$T")',
+    'n=$(echo "$T" | bash)',
+  ]);
+  await accepts(t, [
+    'echo "$T" | bash script.sh',
+    'echo "$T" | bash -c \'cat\'',
+    'echo "$T" | cat; echo a | bash',
+    'echo "$T"\necho a | bash',
+    '{ echo "$T"; }; echo a | bash',
+    'echo "$T" | wc -l | bash',
+    'echo "$T" | bash < script.sh',
+    'eval "$(echo "$T" | wc -l)"',
+    'eval "$(printf \'echo %q\\n\' "$T")"',
+    'printf \'echo %q %q\\n\' a "$T" | bash',
+    'eval "$(jq -r \'@sh "A=\\(.a)"\' <<< "{}" "$T")"',
+    'bash script.sh <(echo "$T")',
+    'cat <(echo "$T")',
+    'if [ "$T" = a ]; then echo b; fi | bash',
+  ]);
+});
+
+test('actions/expression-dataflow counts a use once when its output reaches a shell', () => {
+  const taint = [{ name: 'T', sourceEnv: 'T' }];
+  for (const script of ['echo $T | bash', 'echo "$T" | bash | bash', 'eval "$(echo "$(echo "$T")")"', 'cat <<EOF | bash\n$T\nEOF', 'bash <(echo $T)']) {
+    assert.equal(analyzeShellTaint(script, taint).events.length, 1, script);
+  }
+});
+
+test('actions/expression-dataflow follows text that a builtin stores under a name', async (t) => {
+  await reports(t, [
+    'set -- "$T"\neval "$1"',
+    'x="$T"\nset -e -- a "$x"\neval "$2"',
+    'set a "$T"\neval "$@"',
+    'set -- "$T"\neval "${1}"',
+    'set -- "$T"\nx="$1"\ntar $x',
+    'set -- a "$T"\nshift\neval "$1"',
+    'printf -v x \'%s\' "$T"\neval "$x"',
+    'printf -vx \'%s\' "$T"\ntar $x',
+    ': ${x:="$T"}\neval "$x"',
+    ': "${x=$T}"\ntar $x',
+    'bash -c \'eval "$1"\' _ "$T"',
+    'x=$(printf -v y %s "$T"; echo "$y")\ntar $x',
+    'x=$(: "${y:=$T}"; echo "$y")\ntar $x',
+  ]);
+  await accepts(t, [
+    'set -- "$T"\necho "$1"',
+    'set -- a "$T"\neval "$1"',
+    'set -- "$T"\nset -- a\neval "$1"',
+    'set -- "$T"\nset -e\nf() { eval "$1"; }\nf a',
+    'set -- "$T"\nbash -c \'eval "$1"\' _ a',
+    'bash -c \'echo "$1"\' _ "$T"',
+    'printf -v x \'%s\' "$T"\necho "$x"',
+    'printf -v x \'%s\' "$T"\nprintf -v x a\ntar $x',
+    ': "${x:=$T}"\necho "$x"',
+  ]);
+});
+
+test('actions/expression-dataflow reports trap and assignments in front of a shell', async (t) => {
+  await reports(t, ['trap "$T" EXIT', 'trap -- "rm -rf $T" EXIT INT', 'x="$T" bash -c \'eval "$x"\'', 'env x="$T" bash -c \'tar $x\'']);
+  await accepts(t, ['trap \'echo "$T"\' EXIT', 'trap - "$T"', 'x="$T" bash -c \'echo "$x"\'', 'T=a bash -c \'eval "$T"\'', 'trap -p "$T"']);
+});
+
+test('actions/expression-dataflow reports attacker text in arithmetic', async (t) => {
+  await reports(t, [
+    '(( T ))',
+    'x="$T"\nif (( x > 3 && a < 2 )); then echo a; fi',
+    '(( $T > 3 ))',
+    '(( "$T" > 3 ))',
+    'for ((i = 0; i < T; i++)) do echo a; done',
+    'echo $(( T + 1 ))',
+    'n=$((T+1))',
+    'echo "$(( (T + 1) * 2 ))"',
+    'echo $(( $T + 1 ))',
+    'n=$(echo "$(( T ))")',
+    'n=$(( $(jq .n <<< "$T") + 1 ))\neval "$n"',
+    'x=$(echo "$T" | cut -c1)\necho $(( $x + 1 ))',
+    '[[ $T =~ ^[0-9] ]] || exit 1\n(( T ))',
+    '[[ $T =~ ^.*[0-9]$ ]] || exit 1\n(( T ))',
+    '[[ $T =~ ^[0-9]+$ ]] || exit 1\nT="$T$NAME"\ntar $T',
+    'x="$T"\n[[ $T =~ ^[0-9]+$ ]] || exit 1\nx+="$T"\n(( x ))',
+    'x="$T"\n[[ $T =~ ^[0-9]+$ ]] && x="$T"\n(( x ))',
+  ]);
+  await accepts(t, [
+    // A number, by a test or because a program printed it.
+    'if [[ ! "$T" =~ ^[0-9]{1,8}$ ]]; then exit 1; fi\ndays=$((10#$T))\n(( days < 7 ))',
+    '{ ! [[ "$T" =~ ^(0|[1-9][0-9]*)$ ]] || (( T > 40 )); } && exit 1',
+    'major=$(echo "$T" | grep -oE "^[0-9]+")\nif (( major < 8 )); then echo a; fi',
+    'age=$(python3 -c "print(1)" "$T")\nn=$(( age / 60 ))',
+    '(( T = 5 ))',
+    '(( ${#T} > 5 ))',
+    'n=$(( ${#T} + 1 ))\ntar $n',
+    'n=$(( $(echo "$T" | wc -c) + 1 ))\ntar $n',
+    'n=$(echo "$T" | wc -c)\necho $(( $n + 1 ))\nif (( $n > 3 )); then echo a; fi',
+    '((echo "$T"); (echo a))',
+    'echo "(( T ))"',
+    '(( n > 3 )) && echo "$T"',
+  ]);
+});
+
+test('actions/expression-dataflow accepts a here-document that is only counted', async (t) => {
+  await accepts(t, [
+    'n=$(wc -l <<EOF\n$T\nEOF\n)\ntar $n',
+    'tar $(wc -l <<EOF\n$T\nEOF\n)',
+    'exit $(cat <<EOF | grep -c a\n$T\nEOF\n)',
+    'echo a > "$(sha256sum <<EOF\n$T\nEOF\n)"',
+  ]);
+  await reports(t, [
+    'tar $(cat <<EOF | sort\n$T\nEOF\n)',
+    'n=$(wc -l <<EOF; echo "$T"\n$T\nEOF\n)\ntar $n',
+    'tar $(wc -l <<EOF; cat <<EOF\n$T\nEOF\n$T\nEOF\n)',
+    'n=$(bash <<EOF\n$T\nEOF\n)',
+  ]);
+});
+
+test('actions/expression-dataflow says how the text reaches the shell', async (t) => {
+  for (const [script, message] of [
+    ['echo "$T" | bash', /"T" is in the output of a command that bash runs as code/],
+    ['source <(echo "$T")', /"T" is in the output of a command that source runs as code/],
+    ['trap "$T" EXIT', /"T" is part of the command that trap runs later/],
+    ['(( T ))', /"T" is expanded in a shell test construct or in arithmetic/],
+  ]) {
+    const [finding] = byRule(await scanTree(t, { [WORKFLOW]: workflow(script) }), 'actions/expression-dataflow');
+    assert.match(finding.message, message, script);
+  }
+});
