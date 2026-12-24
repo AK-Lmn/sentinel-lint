@@ -842,3 +842,30 @@ test('actions/pull-request-target-checkout allows a trusted ref', async (t) => {
   );
   assert.equal(byRule(result, 'actions/pull-request-target-checkout').length, 0);
 });
+
+test('actions/expression-dataflow still flags tainted data in arithmetic comparison operands', async (t) => {
+  for (const script of [
+    'if [[ $T -eq 1 ]]; then echo ok; fi',
+    'if [[ "${T}" -gt 5 ]]; then echo ok; fi',
+    'if [[ 1 -lt "$T" ]]; then echo ok; fi',
+  ]) {
+    const result = await scanTree(t, {
+      '.github/workflows/a.yml': `on: pull_request\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - env:\n          T: \${{ github.head_ref }}\n        run: ${script}\n`,
+    });
+    assert.ok(byRule(result, 'actions/expression-dataflow').length >= 1, script);
+  }
+});
+
+test('actions/expression-dataflow accepts tainted data in string comparisons inside [[ ]]', async (t) => {
+  for (const script of [
+    'if [[ "${T}" = "main" ]]; then echo ok; fi',
+    'if [[ ${T} == release-* ]]; then echo ok; fi',
+    'if [[ -n ${T} && ${T} != "x" ]]; then echo ok; fi',
+    'if [[ ${T} =~ ^fix ]]; then echo ok; fi',
+  ]) {
+    const result = await scanTree(t, {
+      '.github/workflows/a.yml': `on: pull_request\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - env:\n          T: \${{ github.head_ref }}\n        run: ${script}\n`,
+    });
+    assert.equal(byRule(result, 'actions/expression-dataflow').length, 0, script);
+  }
+});

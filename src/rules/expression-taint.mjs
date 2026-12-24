@@ -687,6 +687,11 @@ function collectFunctionBodyWords(tokens) {
 }
 
 const TEST_BINARY_OPERATORS = new Set(['==', '!=', '=~', '=', '-eq', '-ne', '-lt', '-le', '-gt', '-ge', '<', '>']);
+// The numeric comparisons coerce both operands to arithmetic values, quoted
+// or not, and arithmetic evaluation expands array subscripts recursively:
+// x[$(cmd)] in the operand is command execution. The string operators only
+// ever read their operands as data.
+const TEST_ARITHMETIC_OPERATORS = new Set(['-eq', '-ne', '-lt', '-le', '-gt', '-ge']);
 const TEST_CONTROL_KEYWORDS = new Set(['then', 'do', 'else', 'elif', 'if', 'while', 'until', '!', 'time', '{']);
 const TEST_REGION_SEPARATORS = new Set(['newline', ';', ';;', '&', '&&', '||', '|', '(', ')']);
 
@@ -767,6 +772,11 @@ function testCommandRoles(words) {
   for (let index = 0; index < words.length; index += 1) {
     const text = staticWordText(words[index]);
     if (text === null) continue;
+    if (TEST_ARITHMETIC_OPERATORS.has(text)) {
+      if (index > 0 && !roles.has(index - 1)) roles.set(index - 1, 'arith-operand');
+      if (index + 1 < words.length && !roles.has(index + 1)) roles.set(index + 1, 'arith-operand');
+      continue;
+    }
     if (TEST_BINARY_OPERATORS.has(text) || text === '-v') {
       if (index + 1 < words.length && !roles.has(index + 1)) {
         roles.set(index + 1, text === '-v' ? 'v-operand' : 'rhs');
@@ -1649,7 +1659,10 @@ function analyzeTokens(tokens, state, events, context) {
         if (provenance === undefined || assignmentContext) continue;
         if (testRoles !== null) {
           const role = testRoles.get(wordIndex);
-          if (provenance.weak !== true && (role === 'v-operand' || (role === 'rhs' && part.quoted === 'unquoted'))) {
+          if (role === 'arith-operand') {
+            // Quoting does not help: the operand is coerced to arithmetic either way.
+            addEvent(events, part, provenance, 'test-expansion', null);
+          } else if (provenance.weak !== true && (role === 'v-operand' || (role === 'rhs' && part.quoted === 'unquoted'))) {
             addEvent(events, part, provenance, 'test-expansion', null);
           }
           continue;
