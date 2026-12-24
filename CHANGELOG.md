@@ -16,6 +16,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 - Added `actions/self-hosted-runner-on-pr`, which reports jobs that run code from a pull request on a self-hosted runner. Contributed by [@Poda204](https://github.com/Poda204) in [#73](https://github.com/draarivpatel-ui/sentinel-lint/pull/73).
 - Added `container/compose-cap-add-dangerous`, which reports Compose services that add capabilities such as `SYS_ADMIN` or `ALL`. Contributed by [@s0um1kx](https://github.com/s0um1kx) in [#74](https://github.com/draarivpatel-ui/sentinel-lint/pull/74).
 - Added `k8s/proc-mount-unmasked`, which reports Kubernetes containers with `procMount: Unmasked`. Contributed by [@Poda204](https://github.com/Poda204) in [#79](https://github.com/draarivpatel-ui/sentinel-lint/pull/79).
+- Added `k8s/share-process-namespace`, which reports Kubernetes pods whose containers share their process namespace. Contributed by [@AK-Lmn](https://github.com/AK-Lmn) in [#83](https://github.com/draarivpatel-ui/sentinel-lint/pull/83).
 
 ### Fixed
 

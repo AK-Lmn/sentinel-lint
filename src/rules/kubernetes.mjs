@@ -474,7 +474,7 @@ export const shareProcessNamespaceRule = defineRule({
   appliesTo: KUBERNETES_GLOBS,
   check(ctx) {
     const key = 'shareProcessNamespace';
-    return checkPodSpecs(ctx, [...POD_SPEC_PATHS.keys()], [key], (spec, settings, add) => {
+    return checkPodSpecs(ctx, [key], (spec, settings, add) => {
       for (const setting of settings.find(spec, key)) {
         if (isTrue(scalarNode(setting.value))) {
           add(setting, 'This pod spec sets shareProcessNamespace: true. Remove it or set it to false to isolate container processes.');
