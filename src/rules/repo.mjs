@@ -301,6 +301,24 @@ const dangerousEval = defineRule({
   },
 });
 
+// Match a single string or null at the start of the right-hand side.
+const PLAIN_HTML_VALUE = /\s*(?:"(?:[^"\\\r\n\u2028\u2029]|\\(?:\r\n|[\s\S]))*"|'(?:[^'\\\r\n\u2028\u2029]|\\(?:\r\n|[\s\S]))*'|`(?:[^`\\$]|\\[\s\S]|\$(?!\{))*`|null)\s*/y;
+const EXPRESSION_CONTINUATION = /(?:[.([`?=!<>+*/%&|^:-]|(?:in|instanceof|as|satisfies)\b)/y;
+
+function isPlainHtmlAssignment(text, start) {
+  PLAIN_HTML_VALUE.lastIndex = start;
+  const match = PLAIN_HTML_VALUE.exec(text);
+  if (match === null) return false;
+
+  const end = PLAIN_HTML_VALUE.lastIndex;
+  if (end === text.length || ';,)]}'.includes(text[end])) return true;
+  // A line break can terminate the assignment, unless the next token can
+  // extend the value, such as a binary operator or property access.
+  if (!/[\r\n\u2028\u2029]\s*$/.test(match[0])) return false;
+  EXPRESSION_CONTINUATION.lastIndex = end;
+  return !EXPRESSION_CONTINUATION.test(text);
+}
+
 const dangerousHtmlSink = defineRule({
   id: 'repo/dangerous-html-sink',
   title: 'Code writes untrusted data into an HTML sink',
@@ -313,27 +331,37 @@ const dangerousHtmlSink = defineRule({
   fix: 'Use textContent, a templating engine that escapes by default, or a maintained sanitizer such as DOMPurify before assigning HTML.',
   appliesTo: [...JS_GLOBS, ...MARKUP_GLOBS],
   check(ctx) {
+    const source = isMarkupFile(ctx.file) ? maskHtmlComments(ctx.text) : ctx.text;
     let masked;
     if (ctx.file.ext === '.vue' || ctx.file.ext === '.svelte') {
-      masked = maskJsSource(maskHtmlComments(ctx.text), { strings: true });
+      masked = maskJsSource(source, { strings: true });
     } else if (isMarkupFile(ctx.file)) {
-      masked = maskHtmlComments(ctx.text);
+      masked = source;
     } else {
-      masked = maskJsSource(ctx.text, { strings: true });
+      masked = maskJsSource(source, { strings: true });
     }
 
+    const assignment = { name: 'innerHTML or outerHTML assignment', regex: /\.(?:inner|outer)HTML\s*=/g };
     const sinks = [
       { name: 'dangerouslySetInnerHTML', regex: /\bdangerouslySetInnerHTML\b/g },
-      { name: 'innerHTML or outerHTML assignment', regex: /\.(?:inner|outer)HTML\s*=/g },
+      assignment,
       { name: 'document.write()', regex: /\bdocument\.write(?:ln)?\s*\(/g },
     ];
 
     const findings = [];
     const seen = new Set();
+    let assignmentSource;
     for (const sink of sinks) {
       sink.regex.lastIndex = 0;
       let match = sink.regex.exec(masked);
       while (match !== null) {
+        if (sink === assignment) {
+          assignmentSource ??= maskJsSource(source);
+          if (isPlainHtmlAssignment(assignmentSource, sink.regex.lastIndex)) {
+            match = sink.regex.exec(masked);
+            continue;
+          }
+        }
         if (!seen.has(match.index)) {
           seen.add(match.index);
           const { line, column } = positionAt(masked, match.index);

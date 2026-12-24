@@ -1246,8 +1246,11 @@ and column values still match the source.
 - Files: the same JavaScript and markup globs
 
 Flags `dangerouslySetInnerHTML`, `.innerHTML =` / `.outerHTML =` and
-`document.write`. Use `textContent`, an escaping template engine or a
-maintained sanitizer.
+`document.write`. Assignments to `innerHTML` or `outerHTML` are ignored when
+the entire value is a single string literal, a template literal without
+interpolation, or `null`. Concatenation and interpolated templates are still
+reported. Use `textContent`, an escaping
+template engine or a maintained sanitizer.
 
 ## repo/child-process-injection
 
