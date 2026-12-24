@@ -4,6 +4,8 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-24
+
 ### Security
 
 - `repo/hardcoded-token` reports OpenAI keys that start with `sk-proj-`, `sk-svcacct-` or `sk-admin-`, and Google API keys that end in a hyphen. Found by [@thecodeworm](https://github.com/thecodeworm).
