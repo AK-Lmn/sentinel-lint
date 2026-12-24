@@ -26,7 +26,7 @@ sentinel-lint finds the security mistakes that hide in configuration: GitHub
 Actions workflows, MCP manifests, AI agent instruction files, Dockerfiles and
 Compose files. It tells you what is wrong, where it is and how to fix it.
 
-It ships **52 security rules**, runs offline and has no runtime dependencies.
+It ships **53 security rules**, runs offline and has no runtime dependencies.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/draarivpatel-ui/sentinel-lint/main/.github/assets/demo.png" width="820" alt="sentinel-lint scanning the bundled vulnerable example and reporting one critical, two error and one warning finding">
@@ -86,13 +86,14 @@ To see findings in the Security tab of your repository, follow the
 | Containers | 10 | Root users, privileged mode, host PID/IPC, dangerous `cap_add` capabilities, mounted Docker sockets, secrets in image layers, `curl` piped to a shell |
 | Kubernetes | 7 | Privileged containers, root users, privilege escalation, unmasked `/proc`, dangerous capabilities, host namespaces and `hostPath` volumes in manifests and Helm charts |
 | CircleCI | 1 | Orbs on `volatile`, major-only or missing versions |
+| GitLab CI | 1 | Job images with no tag or on `latest` |
 | MCP manifests | 8 | Plaintext credentials, unpinned packages, whole-disk file access |
 | Source hygiene | 7 | Committed tokens and `.env` files, `eval`, unsafe HTML, shell injection, disabled TLS verification |
 | Supply chain | 3 | Risky install lifecycle scripts, git/HTTP/`file:`/shorthand dependencies in `package.json`, npm without TLS verification |
 | Attack chains | 1 | Weak CI combined with risky agent or MCP settings in one repository |
 
 <details>
-<summary><b>See all 52 rules</b></summary>
+<summary><b>See all 53 rules</b></summary>
 
 | Rule | Severity | Catches |
 | ---- | -------- | ------- |
@@ -129,6 +130,7 @@ To see findings in the Security tab of your repository, follow the
 | [`k8s/dangerous-linux-capabilities`](docs/rules.md#k8sdangerous-linux-capabilities) | error | Kubernetes container adds a capability such as `SYS_ADMIN`, `NET_ADMIN` or `ALL` |
 | [`k8s/proc-mount-unmasked`](docs/rules.md#k8sproc-mount-unmasked) | error | Kubernetes container sets `procMount: Unmasked` |
 | [`circleci/mutable-orb`](docs/rules.md#circlecimutable-orb) | warning | CircleCI orb on `volatile`, a major-only version or no version |
+| [`gitlab/mutable-image-tag`](docs/rules.md#gitlabmutable-image-tag) | warning | GitLab CI job image without a tag or on `latest` |
 | [`mcp/plaintext-secret`](docs/rules.md#mcpplaintext-secret) | critical | Literal credential in an MCP manifest |
 | [`mcp/cross-server-toxic-flow`](docs/rules.md#mcpcross-server-toxic-flow) | error | External content MCP server shares a client with an unmitigated privileged server |
 | [`mcp/unpinned-npx-package`](docs/rules.md#mcpunpinned-npx-package) | warning | `npx` package without an exact version |

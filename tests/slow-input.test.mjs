@@ -72,6 +72,10 @@ const INPUTS = {
   'placeholder words in a row': ['.env', `A=${fill('-not-a-')}\n`],
   'repeated character samples': ['.env', fill(`KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx `)],
   'open JSON lists': ['mcp.json', fill('[')],
+  'deeply nested gitlab images': [
+    '.gitlab-ci.yml',
+    Array.from({ length: 1400 }, (_, index) => `${' '.repeat(index)}image:\n`).join(''),
+  ],
 };
 
 // Close to the largest file that is read. Each of these took minutes, or would

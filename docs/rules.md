@@ -833,6 +833,40 @@ versions or references built from `<< ... >>` parameters. Inline orbs are not
 references, and the `orbs:` they declare themselves are not read. The mapping can
 be written in any YAML form, also through an alias or a `<<` merge key.
 
+## gitlab/mutable-image-tag
+
+- Severity: warning
+- CWE: CWE-1357
+- Files: `.gitlab-ci.yml`, `.gitlab/ci/*.yml`
+
+Reports an `image:` entry in a GitLab CI configuration whose reference has no
+tag or uses the `latest` tag. A new image build can then change what the
+pipeline runs without any change to the repository.
+
+```yaml
+# finding
+test:
+  image: node:latest
+
+# safe
+test:
+  image: node:20.11.1
+```
+
+Version tags such as `node:20.11.1` and
+`registry.example.com:5000/ns/app:20` are not reported, and neither are
+`@sha256:` digest references, including a `latest` tag pinned by a digest. Only
+`.yml` files are read, not `.yaml`. GitLab reads an image in three places only:
+at the top level, under `default:`, and directly under a job. An `image:` key
+elsewhere, such as under `variables:`, `include:`, `spec:` or `workflow:`, is
+not a job image and is not read. `services:` images are not checked.
+
+The rule reads the `image:` mapping form with a `name:` key, in block or flow
+style. Aliases and `<<` merge keys are followed to the value they name.
+Variables such as `$IMAGE` and `!reference` values are not resolved, and
+references that are not valid image names are not reported. Findings point at
+the `image` key, or at the `name` key inside an image mapping.
+
 ## mcp/cross-server-toxic-flow
 
 - Severity: error
