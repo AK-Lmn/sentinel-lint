@@ -264,3 +264,13 @@ test('actions/expression-dataflow keeps the arithmetic checks where sh can be ba
 test('actions/expression-dataflow reads the script behind a << that opens no here-document', async (t) => {
   await reports(t, ['(( y = 1 << n ))\ntar $T', 'bash <<EOF\necho "$T"']);
 });
+
+test('actions/expression-dataflow follows an assignment that appends', async (t) => {
+  await reports(t, [
+    'x=a; x+="$T"\ntar $x',
+    'x=a; x+=$(basename "$T")\neval "$x"',
+    'x="$T"; x+=a\ntar $x',
+    'x="$T"; x+=$(gh api "x/$T" --jq .id)\ntar $x',
+  ]);
+  await accepts(t, ['x=a; x+="$T"\necho "$x"', 'x=1; x+=$(gh api "x/$T" --jq .id)\ntar $x', 'x="$T"; x=a; x+=b\ntar $x']);
+});

@@ -67,9 +67,9 @@ function unquotedShellWord(word, values) {
 export function assignmentInfo(word) {
   if (typeof word !== 'string' && (!word || word.type !== 'word')) return null;
   const rendered = typeof word === 'string' ? word : renderedWord(word);
-  const match = /^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$/.exec(rendered);
+  const match = /^([A-Za-z_][A-Za-z0-9_]*)(\+?)=/.exec(rendered);
   if (match === null) return null;
-  return { name: match[1], word };
+  return { name: match[1], appends: match[2] === '+', word };
 }
 
 /** Text nested deeper than this counts as text that was not read. */
@@ -1372,13 +1372,13 @@ function propagateAssignment(word, state, scanState, canClear, mustRun, context,
   const scan = assignmentTaint(word, scanState, context);
   if (scan.use === null) {
     const hasSubstitution = word.parts.some((part) => part.kind === 'substitution');
-    if (canClear && scan.incomplete !== true && !hasSubstitution) clearName(assignment.name);
+    if (canClear && scan.incomplete !== true && !hasSubstitution && !assignment.appends) clearName(assignment.name);
     return true;
   }
   const weak = scan.level === 'weak';
   const current = state.get(assignment.name);
-  // The attacker's text stays in the name when this assignment may not run.
-  if (weak && !mustRun && current !== undefined && current.weak !== true) return true;
+  // The attacker's text stays in the name when this assignment may not run or only adds to it.
+  if (weak && (!mustRun || assignment.appends) && current !== undefined && current.weak !== true) return true;
   keep(assignment.name);
   state.set(assignment.name, {
     sourceEnv: scan.use.provenance.sourceEnv,
