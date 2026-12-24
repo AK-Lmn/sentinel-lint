@@ -30,7 +30,7 @@ Dockerfiles, Compose files, Kubernetes manifests, Helm charts and Terraform. It
 also finds committed credentials, such as cloud keys and database passwords. It
 tells you what is wrong, where it is and how to fix it.
 
-It ships **66 security rules**, runs offline and has no runtime dependencies.
+It ships **67 security rules**, runs offline and has no runtime dependencies.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/draarivpatel-ui/sentinel-lint/main/.github/assets/demo.png" width="820" alt="sentinel-lint scanning the bundled vulnerable example and reporting one critical, two error and one warning finding">
@@ -93,12 +93,12 @@ To see findings in the Security tab of your repository, follow the
 | GitLab CI | 1 | Job images with no tag or on `latest` |
 | MCP manifests | 8 | Plaintext credentials, unpinned packages, whole-disk file access |
 | Source hygiene | 11 | Committed tokens and `.env` files, `eval`, unsafe HTML, shell injection, disabled TLS verification, Python `shell=True` |
-| Supply chain | 4 | Risky install lifecycle scripts, git/HTTP/`file:`/shorthand dependencies in `package.json`, npm without TLS verification, pip `extra-index-url` |
+| Supply chain | 5 | Risky install lifecycle scripts, git/HTTP/`file:`/shorthand dependencies in `package.json`, npm without TLS verification, pip `extra-index-url` |
 | Terraform | 1 | S3 buckets with a public ACL or without public ACL blocking |
 | Attack chains | 1 | Weak CI combined with risky agent or MCP settings in one repository |
 
 <details>
-<summary><b>See all 66 rules</b></summary>
+<summary><b>See all 67 rules</b></summary>
 
 | Rule | Severity | Catches |
 | ---- | -------- | ------- |
