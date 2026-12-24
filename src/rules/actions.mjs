@@ -1242,17 +1242,37 @@ function findSelfHostedRunnerNodes(node) {
   return hits;
 }
 
+function hasJobStrangerGuard(jobBody) {
+  for (const entry of mapEntries(jobBody, 'if')) {
+    const scalar = yamlScalarNode(entry.value);
+    if (scalar === null || scalar.style === 'empty') continue;
+    const expressions = findExpressions(scalar.value);
+    const texts = expressions.length > 0 ? expressions.map((found) => found.text) : [scalar.value];
+    for (const expr of texts) {
+      for (const path of describeExpression(expr).paths) {
+        if (
+          startsWithPath(path, ['github', 'event_name']) ||
+          startsWithPath(path, ['github', 'event', 'pull_request', 'head', 'repo'])
+        ) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 const selfHostedRunnerOnPr = defineRule({
   id: 'actions/self-hosted-runner-on-pr',
   title: 'Pull request workflow executes on a self-hosted runner',
   category: 'actions',
-  severity: 'error',
+  severity: 'warning',
   cwe: 'CWE-250',
   owasp: ['A05:2021-Security Misconfiguration'],
   docsUrl: DOCS + 'actionsself-hosted-runner-on-pr',
   rationale:
-    'Self-hosted runners often keep persistent filesystem state, cached credentials and access to private networks. Running pull_request or pull_request_target jobs on them lets untrusted fork pull requests execute arbitrary code in that environment.',
-  fix: 'Use GitHub-hosted ephemeral runners (such as ubuntu-latest) for pull request workflows, or restrict self-hosted runners to trusted post-merge branches and manually approved deployments.',
+    'Self-hosted runners can keep persistent filesystem state, cached credentials and access to private networks. Running pull_request or pull_request_target jobs on them lets untrusted fork pull requests execute arbitrary code in that environment unless the job limits execution.',
+  fix: 'Use GitHub-hosted ephemeral runners (such as ubuntu-latest) for pull request workflows, guard the job with an if condition checking github.event_name or github.event.pull_request.head.repo, or restrict self-hosted runners to trusted post-merge branches.',
   appliesTo: REPOSITORY_WORKFLOW_GLOBS,
   check(ctx) {
     const model = readWorkflow(ctx.text);
@@ -1273,6 +1293,7 @@ const selfHostedRunnerOnPr = defineRule({
           const body = resolveNode(job.value);
           if (body?.kind !== 'map' || seenJobs.has(body)) continue;
           seenJobs.add(body);
+          if (hasJobStrangerGuard(body)) continue;
           for (const runsOn of mapEntries(body, 'runs-on')) {
             for (const hit of findSelfHostedRunnerNodes(runsOn.value)) {
               const offset = hit.kind === 'scalar' ? scalarOffset(hit, 0) : hit.start;

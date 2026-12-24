@@ -105,7 +105,7 @@ To see findings in the Security tab of your repository, follow the
 | [`actions/pull-request-target-checkout`](docs/rules.md#actionspull-request-target-checkout) | critical | `pull_request_target` checks out fork code |
 | [`actions/missing-permissions`](docs/rules.md#actionsmissing-permissions) | warning | Job not covered by explicit token permissions |
 | [`actions/env-file-injection`](docs/rules.md#actionsenv-file-injection) | critical | Untrusted context written to `GITHUB_ENV` or `GITHUB_PATH` |
-| [`actions/self-hosted-runner-on-pr`](docs/rules.md#actionsself-hosted-runner-on-pr) | error | `pull_request` or `pull_request_target` job runs on `self-hosted` |
+| [`actions/self-hosted-runner-on-pr`](docs/rules.md#actionsself-hosted-runner-on-pr) | warning | `pull_request` or `pull_request_target` job runs on `self-hosted` |
 | [`agent/bidi-unicode-override`](docs/rules.md#agentbidi-unicode-override) | critical | Trojan Source bidirectional Unicode in agent instructions |
 | [`agent/invisible-zero-width-unicode`](docs/rules.md#agentinvisible-zero-width-unicode) | error | Zero width, BOM and tag characters in agent instructions |
 | [`agent/shell-override-instruction`](docs/rules.md#agentshell-override-instruction) | critical | Remote shell installer or security review override instructions |

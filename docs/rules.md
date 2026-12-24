@@ -288,18 +288,21 @@ multiline GitHub expressions are followed.
 
 ## actions/self-hosted-runner-on-pr
 
-- Severity: error
+- Severity: warning
 - CWE: CWE-250
 - OWASP: A05:2021-Security Misconfiguration
 - Files: `.github/workflows/*.yml`, `.github/workflows/*.yaml`
 
 Flags workflows triggered by `pull_request` or `pull_request_target` when a job
 sets `runs-on` to `self-hosted`, either as a scalar string, inside a label
-array or under `runs-on.labels`. Self-hosted runners often retain workspace
-state, credentials and internal network reachability across runs, so running
-fork pull requests on them exposes persistent infrastructure to untrusted code.
-Use ephemeral GitHub-hosted runners for pull request workflows and keep
-self-hosted runners for trusted post-merge runs.
+array or under `runs-on.labels`. Self-hosted runners can keep workspace state,
+credentials and internal network reachability across runs, so running fork pull
+requests on them exposes persistent infrastructure to untrusted code. Jobs whose
+own `if` condition restricts execution using `github.event_name` or
+`github.event.pull_request.head.repo` (such as `if: github.event_name == 'push'`
+or `if: github.event.pull_request.head.repo.full_name == github.repository`) are
+skipped; step-level `if` conditions do not protect the job setup phase and are
+still reported.
 
 ## agent/bidi-unicode-override
 

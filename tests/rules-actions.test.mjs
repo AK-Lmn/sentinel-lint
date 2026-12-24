@@ -905,7 +905,7 @@ test('actions/self-hosted-runner-on-pr flags scalar and array self-hosted runner
   const scalarFindings = byRule(scalarResult, 'actions/self-hosted-runner-on-pr');
   assert.equal(scalarFindings.length, 1);
   assert.equal(scalarFindings[0].line, 5);
-  assert.equal(scalarFindings[0].severity, 'error');
+  assert.equal(scalarFindings[0].severity, 'warning');
   assert.match(scalarFindings[0].message, /self-hosted/);
 
   const arrayResult = await scanTree(
@@ -913,6 +913,51 @@ test('actions/self-hosted-runner-on-pr flags scalar and array self-hosted runner
     workflow(['on:', '  pull_request_target:', 'permissions: read-all', 'jobs:', '  test:', '    runs-on: [linux, self-hosted, x64]', '    steps:']),
   );
   assert.equal(byRule(arrayResult, 'actions/self-hosted-runner-on-pr').length, 1);
+});
+
+test('actions/self-hosted-runner-on-pr skips jobs guarded on event_name or head repo, but not step-only ifs', async (t) => {
+  const byEventName = await scanTree(
+    t,
+    workflow([
+      'on: [push, pull_request]',
+      'permissions: read-all',
+      'jobs:',
+      '  deploy:',
+      "    if: github.event_name == 'push'",
+      '    runs-on: self-hosted',
+      '    steps:',
+    ]),
+  );
+  assert.equal(byRule(byEventName, 'actions/self-hosted-runner-on-pr').length, 0);
+
+  const byHeadRepo = await scanTree(
+    t,
+    workflow([
+      'on: pull_request',
+      'permissions: read-all',
+      'jobs:',
+      '  test:',
+      '    if: github.event.pull_request.head.repo.full_name == github.repository',
+      '    runs-on: self-hosted',
+      '    steps:',
+    ]),
+  );
+  assert.equal(byRule(byHeadRepo, 'actions/self-hosted-runner-on-pr').length, 0);
+
+  const stepIfOnly = await scanTree(
+    t,
+    workflow([
+      'on: pull_request',
+      'permissions: read-all',
+      'jobs:',
+      '  test:',
+      '    runs-on: self-hosted',
+      '    steps:',
+      "      - if: github.event_name == 'push'",
+      '        run: echo ok',
+    ]),
+  );
+  assert.equal(byRule(stepIfOnly, 'actions/self-hosted-runner-on-pr').length, 1);
 });
 
 test('actions/self-hosted-runner-on-pr flags label object runners and ignores non-PR or hosted near misses', async (t) => {
