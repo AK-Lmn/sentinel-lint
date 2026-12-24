@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, symlink, truncate, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import Ajv from 'ajv';
 import addFormats from 'ajv-formats';
-import { applyBaseline, formatBaseline } from '../src/baseline.mjs';
+import { applyBaseline, formatBaseline, MAX_BASELINE_BYTES } from '../src/baseline.mjs';
 import { EXIT_CODES, parseArgv, run, UsageError } from '../src/cli.mjs';
 import { fingerprintFor } from '../src/reporters/sarif.mjs';
 import { captureStream, makeFinding, makeResult, makeTree } from './helpers.mjs';
@@ -271,6 +271,33 @@ test('a baseline that cannot be written exits two', async (t) => {
   const result = await runCli(['scan', '.', '--write-baseline', 'missing/baseline.json'], root);
   assert.equal(result.code, EXIT_CODES.usage);
   assert.match(result.stderr, /could not write baseline file missing\/baseline\.json/);
+});
+
+test('--output may not overwrite the baseline through a link', async (t) => {
+  const root = await baselined(t);
+  const before = await read(root, 'baseline.json');
+  try {
+    await symlink('baseline.json', path.join(root, 'link.json'));
+  } catch (error) {
+    if (error.code !== 'EPERM') throw error;
+    t.skip('symbolic links are not permitted here');
+    return;
+  }
+  for (const flag of ['--baseline', '--write-baseline']) {
+    const result = await runCli(['scan', '.', flag, 'baseline.json', '--output', 'link.json'], root);
+    assert.equal(result.code, EXIT_CODES.usage);
+    assert.match(result.stderr, /must be different files/);
+  }
+  assert.equal(await read(root, 'baseline.json'), before);
+  assert.equal((await check(root, '--output', 'report.txt')).code, EXIT_CODES.ok);
+});
+
+test('a baseline file over the size limit stops the scan', async (t) => {
+  const root = await baselined(t);
+  await truncate(path.join(root, 'baseline.json'), MAX_BASELINE_BYTES + 1);
+  const result = await check(root);
+  assert.equal(result.code, EXIT_CODES.usage);
+  assert.match(result.stderr, /larger than 50 MB: baseline\.json/);
 });
 
 test('--output may not overwrite the baseline', async (t) => {
