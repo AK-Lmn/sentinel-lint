@@ -160,12 +160,13 @@ function maskHelmActions(text) {
  * Looks up settings by name. The own entry of a mapping replaces those that
  * come in through `<<` merge keys. What is known about a mapping is kept, so a
  * large one is read once, and so is a merged one that many others share.
- * `steps` counts the work, `limited` says that it ended.
+ * `steps` counts the work, `limited` says that it ended. A caller that reads
+ * merged mappings by itself adds its work and asks `step` before it starts.
  */
 function settingReader(names) {
   const index = new Map();
   const shared = new Map();
-  const reader = { steps: 0, limited: false, find };
+  const reader = { steps: 0, limited: false, find, step };
 
   function fieldsOf(map) {
     let fields = index.get(map);
@@ -703,7 +704,7 @@ const APPARMOR_ANNOTATION_PREFIX = 'container.apparmor.security.beta.kubernetes.
  * other settings, an own entry replaces one that comes in through a `<<` merge
  * key. Each mapping is read once, and each set of annotations is checked once.
  */
-function apparmorAnnotationCheck() {
+function apparmorAnnotationCheck(settings) {
   const index = new Map();
   const checked = new Set();
 
@@ -724,16 +725,16 @@ function apparmorAnnotationCheck() {
   }
 
   return (annotations, report) => {
+    if (!settings.step()) return;
     let start = annotations;
     // Annotations that only merge one other mapping say the same as that one.
-    while (start?.kind === 'map' && !checked.has(start)) {
+    for (;;) {
+      if (start?.kind !== 'map' || checked.has(start)) return;
       checked.add(start);
       const { names, merges } = read(start);
       if (names.size > 0 || merges.length !== 1 || merges[0]?.kind !== 'map') break;
-      if (checked.has(merges[0])) return;
       start = merges[0];
     }
-    if (start?.kind !== 'map') return;
 
     const maps = new Set([start]);
     for (const map of maps) {
@@ -741,6 +742,7 @@ function apparmorAnnotationCheck() {
       if (map?.kind === 'map') for (const merged of read(map).merges) maps.add(merged);
     }
     const sources = [...maps].filter((map) => map?.kind === 'map').map(read);
+    settings.steps += maps.size;
     if (sources.every((source) => source.unconfined.length === 0)) return;
     const names = new Set();
     for (const source of sources) {
@@ -751,6 +753,7 @@ function apparmorAnnotationCheck() {
         return false;
       });
       for (const key of source.names) names.add(key);
+      settings.steps += source.names.size;
     }
   };
 }
@@ -768,7 +771,7 @@ export const apparmorProfileUnconfinedRule = defineRule({
   appliesTo: KUBERNETES_GLOBS,
   check(ctx) {
     const lists = new Set();
-    const checkAnnotations = apparmorAnnotationCheck();
+    let checkAnnotations;
     const keys = [...CONTAINER_KEYS, 'securityContext', 'appArmorProfile', 'type', 'metadata', 'annotations'];
     return checkPodSpecs(ctx, keys, (spec, settings, add) => {
       const contexts = new Set([...follow(settings, spec, ['securityContext']), ...containerContexts(settings, spec)]);
@@ -782,6 +785,7 @@ export const apparmorProfileUnconfinedRule = defineRule({
         }
       }
     }, (template, settings, add) => {
+      checkAnnotations ??= apparmorAnnotationCheck(settings);
       const report = (setting) => add(setting, 'This pod annotation disables AppArmor confinement. Use runtime/default or securityContext.appArmorProfile.type: RuntimeDefault.');
       for (const metadata of follow(settings, template, ['metadata'])) {
         const list = settings.find(metadata, 'annotations');

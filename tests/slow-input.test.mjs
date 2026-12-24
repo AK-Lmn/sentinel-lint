@@ -103,6 +103,7 @@ const LARGE_INPUTS = {
   'one pod template used many times': ['k8s/a.yaml', `x: &x {${lines('spec: {a: 1}, ', HALF / 2)}}\ny: &y {${lines('template: *x, ', HALF / 2)}}\nkind: List\nitems: [${lines('{kind: Deployment, spec: *y}, ', HALF / 2)}]\n`, true],
   'one list of merged settings for many pods': ['k8s/a.yaml', `x: &x [${lines('{a: 1}, ')}]\n${lines('---\nkind: Pod\nspec: {<<: *x}\n')}`],
   'two lists of merged settings for many pods': ['k8s/a.yaml', `x: &x [${lines('{a: 1}, ')}]\n${lines('---\nkind: Pod\nspec: {<<: [*x, *x]}\n')}`, true],
+  'one chain of merged annotations for many pods': ['k8s/a.yaml', `x:\n  - &m0 {container.apparmor.security.beta.kubernetes.io/a: unconfined}\n${numbered((i) => `  - &m${i + 1} {<<: *m${i}}\n`, 16000)}${lines('---\nkind: Pod\nmetadata: {annotations: *m16000}\nspec: {}\n')}`],
   'one env for many steps': [W, `${MANY_NAMES}${HEAD}${lines('      - {run: a, env: *x}\n')}`, true],
   'one with for many steps': [W, `${MANY_NAMES}${HEAD}${lines('      - {uses: a, with: *x}\n')}`, true],
   'one env for many jobs': [W, `${MANY_NAMES}${JOBS}${numbered((i) => `  j${i}: {env: *x, steps: [{run: a}]}\n`, HALF / 45)}`, true],
