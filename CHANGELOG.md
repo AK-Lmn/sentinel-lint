@@ -50,13 +50,16 @@ A security release. Update if you use sentinel-lint to block pull requests.
 - Added `container/secret-in-layer`, which reports a secret that stays in an image layer, an `ENV` value or a build argument. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#51](https://github.com/draarivpatel-ui/sentinel-lint/pull/51).
 - Added `k8s/allow-privilege-escalation`, which reports `allowPrivilegeEscalation: true` in the security context of a container. Contributed by [@atirupati7](https://github.com/atirupati7) in [#54](https://github.com/draarivpatel-ui/sentinel-lint/pull/54).
 - Added `k8s/run-as-root-user`, which reports `runAsUser: 0` and `runAsNonRoot: false`. Contributed by [@atirupati7](https://github.com/atirupati7) in [#56](https://github.com/draarivpatel-ui/sentinel-lint/pull/56).
+- Added `supply-chain/lifecycle-script`, which reports an install script in `package.json` that runs a risky command. Contributed by [@pranaykhodade1922-dot](https://github.com/pranaykhodade1922-dot) in [#26](https://github.com/draarivpatel-ui/sentinel-lint/pull/26).
+- Added `supply-chain/git-url-dependency`, which reports a dependency from a git URL, an HTTP tarball, a `file:` path or a GitHub shorthand. Contributed by [@techkayacodes](https://github.com/techkayacodes) in [#27](https://github.com/draarivpatel-ui/sentinel-lint/pull/27). [@Aarpit688](https://github.com/Aarpit688) added `git@`, `ssh://` and `gist:` sources in [#34](https://github.com/draarivpatel-ui/sentinel-lint/pull/34).
+- Added `mcp/shell-command-wrapper`, which reports an MCP server that starts a shell instead of a program. Contributed by [@Song-d-s](https://github.com/Song-d-s) in [#32](https://github.com/draarivpatel-ui/sentinel-lint/pull/32).
 - Added `--write-baseline` and `--baseline`, and a `baseline` input for the GitHub Action, so that only new findings fail a scan. A baseline inside the scanned folder can be edited by the pull request being checked, so changes to it need review. A baseline never makes an incomplete scan pass. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#47](https://github.com/draarivpatel-ui/sentinel-lint/pull/47).
-- Thank you @thecodeworm and @atirupati7 for all of these. The pack now has 43 rules.
+- Thank you all. The pack now has 43 rules, 11 more than in 0.5.0.
 - `getMembers` returns every entry of a repeated JSON key.
 
 ### Upgrade impact
 
-- Expect new findings where an unsafe setting was written in one of the forms above, and from the eight new rules.
+- Expect new findings where an unsafe setting was written in one of the forms above, and from the 11 new rules.
 - A scan that could not check everything now exits with 4 instead of 0. These are all the causes:
   - more than `maxFiles` files, or more than a million files and folders in total
   - a workflow, action, Dockerfile, Compose, Kubernetes or Helm, CircleCI, agent, MCP, `package.json` or `.npmrc` file above `maxFileSize`. Any YAML file below `.github`, `k8s/`, `manifests/`, `deploy/` or `charts/` counts. A large generated file, such as a CRD bundle, is the most likely case
