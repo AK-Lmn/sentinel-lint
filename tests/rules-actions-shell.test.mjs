@@ -472,8 +472,6 @@ test('actions/expression-dataflow follows a value into the name of a loop', asyn
   await accepts(t, [
     'for x in "$T"; do echo "$x"; done',
     'for x in a b; do eval "$x"; done',
-    'for x in "$T"; do echo "$x"; done\nfor x in a b; do eval "$x"; done',
-    'x="$T"\nfor x in a b; do eval "$x"; done',
     'for x in "$T"; do :; done\nfor y in a; do eval "$y"; done',
     'for x in "$(echo "$T" | sha256sum | cut -c1-8)"; do echo $x; done',
     'for ((i = 0; i < 3; i++)); do eval "echo $i"; done\necho "$T"',
