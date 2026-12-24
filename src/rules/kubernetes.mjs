@@ -375,10 +375,12 @@ function checkPodSpecs(ctx, names, check) {
       for (const kind of new Set(kinds)) {
         const path = POD_SPEC_PATHS.get(kind);
         if (path === undefined) continue;
-        for (const spec of follow(settings, object, path)) {
-          if (checked.has(spec)) continue;
-          checked.add(spec);
-          check(spec, settings, addSetting, addAt);
+        for (const template of follow(settings, object, path.slice(0, -1))) {
+          for (const spec of follow(settings, template, [path[path.length - 1]])) {
+            if (checked.has(spec)) continue;
+            checked.add(spec);
+            check(spec, settings, addSetting, addAt, template);
+          }
         }
       }
     };
@@ -664,6 +666,46 @@ export const seccompProfileUnconfinedRule = defineRule({
   },
 });
 
+const APPARMOR_ANNOTATION_PREFIX = 'container.apparmor.security.beta.kubernetes.io/';
+
+export const apparmorProfileUnconfinedRule = defineRule({
+  id: 'k8s/apparmor-profile-unconfined',
+  title: 'Kubernetes security context disables AppArmor',
+  category: 'k8s',
+  severity: 'error',
+  cwe: 'CWE-250',
+  owasp: ['A05:2021-Security Misconfiguration'],
+  docsUrl: `${DOCS}k8sapparmor-profile-unconfined`,
+  rationale: 'An Unconfined AppArmor profile disables mandatory access control restrictions on container processes.',
+  fix: 'Set appArmorProfile.type to RuntimeDefault or Localhost with an approved profile, and remove any unconfined AppArmor pod annotations.',
+  appliesTo: KUBERNETES_GLOBS,
+  check(ctx) {
+    const keys = [...CONTAINER_KEYS, 'securityContext', 'appArmorProfile', 'type', 'metadata', 'annotations'];
+    return checkPodSpecs(ctx, keys, (spec, settings, add, _addAt, template) => {
+      const contexts = new Set([...follow(settings, spec, ['securityContext']), ...containerContexts(settings, spec)]);
+      for (const context of contexts) {
+        for (const profile of follow(settings, context, ['appArmorProfile'])) {
+          for (const setting of settings.find(profile, 'type')) {
+            if (scalarNode(setting.value)?.value === 'Unconfined') {
+              add(setting, 'This security context disables AppArmor confinement. Set appArmorProfile.type to RuntimeDefault or Localhost with an approved profile.');
+            }
+          }
+        }
+      }
+      for (const annotations of follow(settings, template, ['metadata', 'annotations'])) {
+        if (annotations?.kind !== 'map') continue;
+        for (const entry of annotations.entries) {
+          const key = scalarNode(entry.key)?.value;
+          if (typeof key !== 'string' || !key.startsWith(APPARMOR_ANNOTATION_PREFIX)) continue;
+          if (lowerWord(scalarNode(entry.value)) === 'unconfined') {
+            add(entry, 'This pod annotation disables AppArmor confinement. Use runtime/default or securityContext.appArmorProfile.type: RuntimeDefault.');
+          }
+        }
+      }
+    });
+  },
+});
+
 export const automountServiceAccountTokenRule = defineRule({
   id: 'k8s/automount-service-account-token',
   title: 'Kubernetes pod mounts a service account token',
@@ -689,4 +731,5 @@ export const kubernetesRules = Object.freeze([
   privilegedContainerRule, hostNetworkEnabledRule, allowPrivilegeEscalationRule, runAsRootUserRule,
   hostPathVolumeRule, dangerousLinuxCapabilitiesRule, procMountUnmaskedRule,
   shareProcessNamespaceRule, automountServiceAccountTokenRule, seccompProfileUnconfinedRule,
+  apparmorProfileUnconfinedRule,
 ]);

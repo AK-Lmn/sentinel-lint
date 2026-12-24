@@ -1107,3 +1107,114 @@ automountServiceAccountToken: true
   assert.deepEqual(await automountFindings(t, text), []);
   assert.deepEqual(await automountFindings(t, 'kind: Pod\nspec: {automountServiceAccountToken: true}\n', 'config/pod.yaml'), []);
 });
+
+async function apparmorFindings(t, text, file = 'k8s/app.yaml') {
+  const result = await scanTree(t, { [file]: text });
+  return result.findings.filter((f) => f.ruleId === 'k8s/apparmor-profile-unconfined');
+}
+
+test('k8s/apparmor-profile-unconfined flags pod-level, container-level, and legacy annotation unconfined profiles', async (t) => {
+  const workloads = [
+    ['Pod', `kind: Pod
+metadata:
+  name: web
+  annotations:
+    container.apparmor.security.beta.kubernetes.io/app: unconfined
+spec:
+  securityContext:
+    appArmorProfile:
+      type: Unconfined
+  containers:
+  - name: app
+    securityContext:
+      appArmorProfile:
+        type: Unconfined
+`],
+    ['Deployment', `kind: Deployment
+spec:
+  template:
+    metadata:
+      annotations:
+        container.apparmor.security.beta.kubernetes.io/app: unconfined
+    spec:
+      containers:
+      - name: app
+        securityContext:
+          appArmorProfile:
+            type: Unconfined
+`],
+    ['StatefulSet', `kind: StatefulSet
+spec:
+  template:
+    spec:
+      securityContext:
+        appArmorProfile:
+          type: Unconfined
+      containers: [{name: db}]
+`],
+    ['DaemonSet', `kind: DaemonSet
+spec:
+  template:
+    spec:
+      initContainers:
+      - name: init
+        securityContext:
+          appArmorProfile:
+            type: Unconfined
+      containers: [{name: agent}]
+`],
+    ['Job', `kind: Job
+spec:
+  template:
+    spec:
+      containers:
+      - name: worker
+        securityContext:
+          appArmorProfile:
+            type: Unconfined
+`],
+    ['CronJob', `kind: CronJob
+spec:
+  jobTemplate:
+    spec:
+      template:
+        metadata:
+          annotations:
+            container.apparmor.security.beta.kubernetes.io/job: unconfined
+        spec:
+          containers: [{name: job}]
+`],
+  ];
+
+  const expectedCounts = { Pod: 3, Deployment: 2, StatefulSet: 1, DaemonSet: 1, Job: 1, CronJob: 1 };
+  for (const [kind, text] of workloads) {
+    const found = await apparmorFindings(t, text);
+    assert.equal(found.length, expectedCounts[kind], kind);
+    for (const f of found) {
+      assert.equal(f.severity, 'error');
+      assert.equal(f.cwe, 'CWE-250');
+    }
+  }
+});
+
+test('k8s/apparmor-profile-unconfined leaves RuntimeDefault, Localhost, and runtime/default clean', async (t) => {
+  const clean = `kind: Pod
+metadata:
+  name: safe
+  annotations:
+    container.apparmor.security.beta.kubernetes.io/app: runtime/default
+    other.annotation/key: unconfined
+spec:
+  securityContext:
+    appArmorProfile:
+      type: RuntimeDefault
+  containers:
+  - name: app
+    securityContext:
+      appArmorProfile:
+        type: Localhost
+        localhostProfile: profiles/audit
+`;
+  assert.deepEqual(await apparmorFindings(t, clean), []);
+  assert.deepEqual(await apparmorFindings(t, 'kind: Pod\nspec: {securityContext: {appArmorProfile: {type: Unconfined}}}\n', 'config/pod.yaml'), []);
+});
