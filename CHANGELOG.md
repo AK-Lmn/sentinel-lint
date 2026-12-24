@@ -15,7 +15,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Fixed
 
-- `actions/script-injection` and `actions/github-script-injection` no longer report an expression that reads untrusted input but can only be fixed text, true or false.
+- `actions/script-injection` and `actions/github-script-injection` no longer report an expression that reads untrusted input but can only be fixed text, true or false. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#131](https://github.com/draarivpatel-ui/sentinel-lint/pull/131).
 
 ## [0.8.1] - 2026-12-24
 

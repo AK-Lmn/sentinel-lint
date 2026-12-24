@@ -50,6 +50,8 @@ The same holds for an expression directly in `run:`.
 `${{ inputs.beta && '--tag beta' || '' }}` can only print text that you wrote, so
 it is not reported. `${{ inputs.beta || '--tag beta' }}` can print the input, so
 it is reported. So is `${{ secrets[inputs.name] }}`, where the input picks the value.
+An input that only chooses between values you named, such as
+`${{ inputs.prod && secrets.LIVE || secrets.TEST }}`, is not reported.
 
 Not covered: `defaults.run.shell`, and untrusted text that arrives through a step output or a matrix
 value. The `script:` input of `actions/github-script` has its own rule, below.
