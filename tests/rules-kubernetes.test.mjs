@@ -1233,6 +1233,10 @@ spec:
   assert.deepEqual((await apparmorFindings(t, merged)).map((f) => f.line), [5]);
   const replaced = merged.replace('team: web', `${name}: runtime/default`);
   assert.deepEqual(await apparmorFindings(t, replaced), []);
+  const first = `x-safe: &safe\n  ${name}: runtime/default\nx-open: &open\n  ${name}: unconfined\n`;
+  const pod = (merges) => `${first}kind: Pod\nmetadata:\n  annotations:\n    <<: [${merges}]\nspec:\n  containers: [{name: app}]\n`;
+  assert.deepEqual(await apparmorFindings(t, pod('*safe, *open')), []);
+  assert.deepEqual((await apparmorFindings(t, pod('*open, *safe'))).map((f) => f.line), [4]);
 });
 
 test('k8s/apparmor-profile-unconfined leaves annotations alone that Kubernetes does not read', async (t) => {
@@ -1246,4 +1250,14 @@ spec:
       containers: [{name: app}]
 `;
   assert.deepEqual(await apparmorFindings(t, text), []);
+});
+
+test('k8s/apparmor-profile-unconfined reads many annotations in many pods to the end', async (t) => {
+  const names = Array.from({ length: 3000 }, (_, i) => `container.apparmor.security.beta.kubernetes.io/c${i}`);
+  const base = `x-base: &base\n${names.map((name) => `  ${name}: runtime/default\n`).join('')}kind: List\nitems:\n`;
+  const pod = (annotations) => `- {kind: Pod, metadata: {annotations: ${annotations}}, spec: {containers: [{name: app}]}}\n`;
+  const start = performance.now();
+  const result = await scanTree(t, { 'k8s/app.yaml': base + pod('{<<: *base}').repeat(1000) + pod(`{"${names[0]}": unconfined}`) });
+  assert.equal(result.findings.filter((f) => f.ruleId === 'k8s/apparmor-profile-unconfined').length, 1);
+  assert.ok(performance.now() - start < 5000);
 });

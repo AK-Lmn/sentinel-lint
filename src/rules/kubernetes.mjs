@@ -668,6 +668,33 @@ export const seccompProfileUnconfinedRule = defineRule({
 
 const APPARMOR_ANNOTATION_PREFIX = 'container.apparmor.security.beta.kubernetes.io/';
 
+/**
+ * The AppArmor entries of pod annotations. The name of the container is part of
+ * the key, so they cannot be looked up by name. As with other settings, an own
+ * entry replaces one that comes in through a `<<` merge key.
+ */
+function apparmorAnnotations(node, index) {
+  const found = new Map();
+  const maps = new Set([node]);
+  for (const map of maps) {
+    if (map?.kind === 'seq' && map !== node) for (const item of map.items) maps.add(resolveNode(item));
+    if (map?.kind !== 'map') continue;
+    let known = index.get(map);
+    if (known === undefined) {
+      known = { entries: [], merges: [] };
+      for (const entry of map.entries) {
+        const key = scalarNode(entry.key)?.value;
+        if (key === '<<') known.merges.push(resolveNode(entry.value));
+        else if (key?.startsWith(APPARMOR_ANNOTATION_PREFIX)) known.entries.push([key, entry]);
+      }
+      index.set(map, known);
+    }
+    for (const [key, entry] of known.entries) if (!found.has(key)) found.set(key, entry);
+    for (const merged of known.merges) maps.add(merged);
+  }
+  return found.values();
+}
+
 export const apparmorProfileUnconfinedRule = defineRule({
   id: 'k8s/apparmor-profile-unconfined',
   title: 'Kubernetes security context disables AppArmor',
@@ -680,16 +707,8 @@ export const apparmorProfileUnconfinedRule = defineRule({
   fix: 'Set appArmorProfile.type to RuntimeDefault or Localhost with an approved profile, and remove any unconfined AppArmor pod annotations.',
   appliesTo: KUBERNETES_GLOBS,
   check(ctx) {
-    // The name of the container is part of the key, so look up the ones that are
-    // unconfined somewhere in the file. An own entry can still replace a merged one.
-    const unconfined = new Set();
-    for (const yaml of readManifest(ctx)) {
-      visitEntries(yaml, (entry) => {
-        const key = scalarNode(entry.key)?.value;
-        if (key?.startsWith(APPARMOR_ANNOTATION_PREFIX) && scalarNode(entry.value)?.value === 'unconfined') unconfined.add(key);
-      });
-    }
-    const keys = [...CONTAINER_KEYS, 'securityContext', 'appArmorProfile', 'type', 'metadata', 'annotations', ...unconfined];
+    const index = new Map();
+    const keys = [...CONTAINER_KEYS, 'securityContext', 'appArmorProfile', 'type', 'metadata', 'annotations'];
     return checkPodSpecs(ctx, keys, (spec, settings, add, _addAt, template) => {
       const contexts = new Set([...follow(settings, spec, ['securityContext']), ...containerContexts(settings, spec)]);
       for (const context of contexts) {
@@ -702,11 +721,9 @@ export const apparmorProfileUnconfinedRule = defineRule({
         }
       }
       for (const annotations of follow(settings, template, ['metadata', 'annotations'])) {
-        for (const key of unconfined) {
-          for (const setting of settings.find(annotations, key)) {
-            if (scalarNode(setting.value)?.value === 'unconfined') {
-              add(setting, 'This pod annotation disables AppArmor confinement. Use runtime/default or securityContext.appArmorProfile.type: RuntimeDefault.');
-            }
+        for (const setting of apparmorAnnotations(annotations, index)) {
+          if (scalarNode(setting.value)?.value === 'unconfined') {
+            add(setting, 'This pod annotation disables AppArmor confinement. Use runtime/default or securityContext.appArmorProfile.type: RuntimeDefault.');
           }
         }
       }
