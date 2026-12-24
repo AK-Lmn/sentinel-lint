@@ -571,6 +571,27 @@ test('actions/expression-dataflow counts a digit test only where it guards the u
   ]);
 });
 
+test('actions/expression-dataflow does not trust a digit test when the name can change', async (t) => {
+  const [number, use] = [NUMBER, USE].map((text) => text.replace('T', 'x'));
+  await reports(t, [
+    `set-x() { x="$T"; }\nx="$T"\n${number} || exit 1\nset-x\n${use}`,
+    `f() if true; then x="$T"; fi\nx="$T"\n${number} || exit 1\nf\n${use}`,
+    `function f\nif true; then x="$T"; fi\nx="$T"\n${number} || exit 1\nf\n${use}`,
+    `shopt -s expand_aliases\nalias exit=:\nx="$T"\n${number} || exit 1\n${use}`,
+    `x="$T"\nread -r -a x < f\n${number} || exit 1\n[[ $(( \${x[1]} )) -eq 1 ]]`,
+    `x="$T"\nread -r -a x < f\n${number} || exit 1\ny=\${x[1]}\n[[ $(( $y )) -eq 1 ]]`,
+    `x="$T"\n${number} && read -r x < f || exit 1\n${use}`,
+    `x="$T"\nif ${number} && read -r x < f; then ${use}; fi`,
+    `x="$T"\nif ! ${number}; then exit 1; else x="$T"; fi\n${use}`,
+    `x="$T"\nif ${number}; then x="$T"; else exit 1; fi\n${use}`,
+  ]);
+  await accepts(t, [
+    `f() { y="$T"; }\nx="$T"\n${number} || exit 1\nf\n${use}`,
+    `f() (\n  y="$T"\n)\nx="$T"\n${number} || exit 1\nf\n${use}`,
+    `y=()\nx="$T"\n${number} || exit 1\n${use}`,
+  ]);
+});
+
 test('actions/expression-dataflow does not lower a name that ${NAME:=word} leaves as it is', () => {
   const taint = ['T', 'U'].map((name) => ({ name, sourceEnv: name }));
   for (const script of [
