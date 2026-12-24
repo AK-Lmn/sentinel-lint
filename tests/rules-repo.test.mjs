@@ -23,6 +23,80 @@ test('repo/hardcoded-token ignores documentation placeholder lines', async (t) =
   assert.equal(byRule(result, 'repo/hardcoded-token').length, 0);
 });
 
+test('repo/hardcoded-token flags Neon keys and generated database passwords', async (t) => {
+  const key = `napi_${'a1b2c3d4'.repeat(8)}`;
+  const password = `npg_${'aB3dE6gH9kLm'}`;
+  const result = await scanTree(t, {
+    '.env': `NEON_API_KEY=${key}\nDATABASE_URL=postgresql://owner:${password}@ep-quiet-sun-a1b2c3d4.eu-central-1.aws.neon.tech/app?sslmode=require\nDATABASE_URL=postgresql://owner:npg_${'aBcDeFgHiJkL'}@ep-quiet-sun-a1b2c3d4.eu-central-1.aws.neon.tech/app\n`,
+  });
+  const findings = byRule(result, 'repo/hardcoded-token');
+  assert.deepEqual(
+    findings.map(({ line, column, message }) => [line, column, /Hardcoded (.*) detected/.exec(message)[1]]),
+    [
+      [1, 14, 'Neon API key'],
+      [2, 33, 'Neon database password'],
+      [3, 33, 'Neon database password'],
+    ],
+  );
+  assert.ok(!JSON.stringify(result.findings).includes(password));
+});
+
+test('repo/hardcoded-token flags OpenAI project keys and Google keys that end in a hyphen', async (t) => {
+  const half = 'aB3dE6-gH9_kLm5'.repeat(4);
+  const body = `${half}T3Blbk${'FJ'}${half}`;
+  const google = `AIza${'aB3dE6gH9kLm'.repeat(3).slice(0, 34)}`;
+  const result = await scanTree(t, {
+    'src/keys.js': [
+      ...['proj', 'svcacct', 'admin'].map((kind) => `const k = "sk-${kind}-${body}-";`),
+      `const k = "sk-proj-${'aB3dE6gH9k'.repeat(4)}";`,
+      `const k = "${google}-";`,
+      `const k = "${google}Z";`,
+    ].join('\n'),
+  });
+  assert.deepEqual(
+    byRule(result, 'repo/hardcoded-token').map(({ line, message }) => [line, /Hardcoded (.*) detected/.exec(message)[1]]),
+    [
+      [1, 'OpenAI API key'],
+      [2, 'OpenAI API key'],
+      [3, 'OpenAI API key'],
+      [4, 'OpenAI API key'],
+      [5, 'Google API key'],
+      [6, 'Google API key'],
+    ],
+  );
+});
+
+test('repo/hardcoded-token leaves names and longer texts that only look like these keys clean', async (t) => {
+  const result = await scanTree(t, {
+    'src/names.css': [
+      '.sk-proj-card-header-with-a-very-long-class-name-for-the-page {}',
+      '.sk-admin-panel-2-column-layout-with-a-very-long-class-name {}',
+      '.sk-proj-myComponent2-class-name-with-a-very-long-description {}',
+      'src/sk-proj-userProfile2-settings-page-with-a-very-long-name.js',
+      'sk-proj-rotationSchedule2025-is-required-for-production-deployments',
+      'sk-svcacct-ConfigurationFileNameWithoutAnyDigitAtAll',
+      'sk-proj-aB3dE6gH9k',
+      `AIza${'aB3dE6gH9kLm'.repeat(4)}`,
+    ].join('\n'),
+  });
+  assert.deepEqual(byRule(result, 'repo/hardcoded-token'), []);
+});
+
+test('repo/hardcoded-token leaves names that only start like a Neon key clean', async (t) => {
+  const result = await scanTree(t, {
+    'addon.c': [
+      'napi_create_function(env, name);',
+      `napi_${'a1b2c3d4'.repeat(7)}`,
+      'npg_connectionpool npg_CONNECTIONPOOL npg_12345678901234',
+      'npg_aB3dE6 my_npg_aB3dE6gH9kLm',
+      'const npg_createClient = npg_httpClient2(npg_connectionPool2);',
+      `npg_${'aB3dE6gH9kLm'}aB3dE6gH9kLm`,
+      'postgresql://owner:npg_your_password@ep-quiet-sun-a1b2c3d4.eu-central-1.aws.neon.tech/app',
+    ].join('\n'),
+  });
+  assert.deepEqual(byRule(result, 'repo/hardcoded-token'), []);
+});
+
 test('repo/hardcoded-token leaves MCP manifests to the mcp rules', async (t) => {
   const result = await scanTree(t, {
     'mcp.json': `{\n  "mcpServers": {\n    "one": {\n      "command": "node",\n      "env": { "SERVICE_TOKEN": "${TOKEN}" }\n    }\n  }\n}\n`,
@@ -47,6 +121,11 @@ test('repo/dangerous-eval ignores comments', async (t) => {
 test('repo/dangerous-eval ignores string contents', async (t) => {
   const result = await scanTree(t, { 'src/app.js': 'const label = "eval(input)";\n' });
   assert.equal(byRule(result, 'repo/dangerous-eval').length, 0);
+});
+
+test('repo/dangerous-eval reads on after an apostrophe in JSX text', async (t) => {
+  const result = await scanTree(t, { 'src/a.jsx': '<p>it\'s {eval(x)}</p>\n', 'src/b.js': "const a = 'eval(x)';\nconst b = 'a\\\neval(x)';\n", 'src/c.js': `${"\\'".repeat(200000)}\n` });
+  assert.deepEqual(byRule(result, 'repo/dangerous-eval').map(({ file, line }) => [file, line]), [['src/a.jsx', 1]]);
 });
 
 test('repo/dangerous-eval flags new Function', async (t) => {
@@ -649,5 +728,260 @@ test('repo/python-subprocess-shell-true looks at the arguments of the call itsel
   const start = performance.now();
   const open = await scanTree(t, { 'open.py': 'subprocess.run('.repeat(60000) });
   assert.equal(byRule(open, 'repo/python-subprocess-shell-true').length, 0);
+  assert.ok(performance.now() - start < 5000);
+});
+
+test('repo/python-tempfile-mktemp flags calls through the module and imported names', async (t) => {
+  const result = await scanTree(t, {
+    'module.py': 'import tempfile\npath = tempfile.mktemp()\nother = tempfile . mktemp(suffix=".log")\n',
+    'alias.py': 'import os, tempfile as tf\npath = tf.mktemp()\n',
+    'direct.py': 'from tempfile import mktemp\npath = mktemp()\n',
+    'renamed.py': 'from tempfile import (\n    mkstemp,\n    mktemp as temp_name,\n)\npath = temp_name()\n',
+    'star.py': 'from tempfile import *\npath = mktemp()\n',
+    'nested.py': 'import tempfile\nopen(tempfile.mktemp(), "w").write(tempfile.mktemp())\n',
+  });
+  const findings = byRule(result, 'repo/python-tempfile-mktemp');
+  assert.deepEqual(
+    findings.map((f) => [f.file, f.line, f.column]),
+    [
+      ['alias.py', 2, 8],
+      ['direct.py', 2, 8],
+      ['module.py', 2, 8],
+      ['module.py', 3, 9],
+      ['nested.py', 2, 6],
+      ['nested.py', 2, 36],
+      ['renamed.py', 5, 8],
+      ['star.py', 2, 8],
+    ]
+  );
+  assert.match(findings[0].message, /mkstemp/);
+});
+
+test('repo/python-tempfile-mktemp ignores safe calls, comments, strings and other mktemp names', async (t) => {
+  const result = await scanTree(t, {
+    'safe.py': [
+      'import tempfile',
+      'from tempfile import mkstemp, NamedTemporaryFile',
+      'fd, path = tempfile.mkstemp()',
+      'with tempfile.NamedTemporaryFile() as handle:',
+      '    pass',
+      'with tempfile.TemporaryDirectory() as folder:',
+      '    pass',
+      'root = tempfile.mkdtemp()',
+      'mkstemp()',
+    ].join('\n') + '\n',
+    'text.py': [
+      '# tempfile.mktemp() is unsafe',
+      'DOC = """tempfile.mktemp()"""',
+      "MSG = 'from tempfile import mktemp'",
+      'mktemp()',
+    ].join('\n') + '\n',
+    'other.py': 'from helpers import mktemp\nmktemp()\n',
+    'method.py': 'import tempfile\nself.tempfile.mktemp()\ntmp_path_factory.mktemp("data")\n',
+    'defined.py': 'from tempfile import mktemp\n\nclass Files:\n    def mktemp(self):\n        pass\n',
+    'uncalled.py': 'import tempfile\nname = tempfile.mktemp\n',
+  });
+  assert.equal(byRule(result, 'repo/python-tempfile-mktemp').length, 0);
+});
+
+test('repo/python-tempfile-mktemp stays fast on broken files', async (t) => {
+  const start = performance.now();
+  const result = await scanTree(t, {
+    'open.py': 'mktemp('.repeat(60000),
+    'imports.py': 'from tempfile import ('.repeat(20000),
+  });
+  assert.equal(byRule(result, 'repo/python-tempfile-mktemp').length, 0);
+  assert.ok(performance.now() - start < 5000);
+});
+
+const FLASK_RULE = 'repo/python-flask-debug-true';
+
+test('repo/python-flask-debug-true flags run on an app made with Flask', async (t) => {
+  const result = await scanTree(t, {
+    'alias.py': 'import os, flask as f\napp = f.Flask(__name__)\napp.run(debug=True)\n',
+    'annotated.py': 'from flask import Flask as F\napp: F = F(__name__)\napp . run(debug = True)\n',
+    'attribute.py': 'import flask\nclass Server:\n    def start(self):\n        self.app = flask.Flask("a")\n        self.app.run(debug=True)\n',
+    'chained.py': 'from flask import *\napplication = app = Flask(__name__)\napplication.run(debug=True); app.run(debug=True)\n',
+    'direct.py': 'from flask import Flask\nFlask(name("a")).run(debug=True)\n',
+    'late.py': 'def main():\n    app.run(debug=True)\nfrom flask import Flask\napp = Flask(__name__)\n',
+    'long.py': 'from flask import (\r\n    Flask,\r\n)\r\napp = Flask(\r\n    __name__,\r\n)\r\napp.run(\r\n    port=port(),\r\n    debug=True,\r\n)\r\n',
+    'main.py': 'from flask import Flask\napp = Flask(__name__)\nif __name__ == "__main__":\n    app.run(host="0.0.0.0", debug=True)\n',
+    'walrus.py': 'from flask import Flask\nif (app := Flask(__name__)):\n    app.run(debug=True)\n',
+  });
+  const findings = byRule(result, FLASK_RULE);
+  assert.deepEqual(findings.map((f) => [f.file, f.line, f.column]), [
+    ['alias.py', 3, 1],
+    ['annotated.py', 3, 1],
+    ['attribute.py', 5, 9],
+    ['chained.py', 3, 1],
+    ['chained.py', 3, 30],
+    ['direct.py', 2, 1],
+    ['late.py', 2, 5],
+    ['long.py', 7, 1],
+    ['main.py', 4, 5],
+    ['walrus.py', 3, 5],
+  ]);
+  assert.equal(findings[0].severity, 'warning');
+  assert.equal(findings[0].cwe, 'CWE-489');
+  assert.match(findings[0].message, /debug=True/);
+});
+
+test('repo/python-flask-debug-true leaves safe calls, other run functions and text clean', async (t) => {
+  const result = await scanTree(t, {
+    'safe.py': [
+      'import asyncio, os',
+      'from flask import Flask, jsonify',
+      'app = Flask(__name__)',
+      'app.run()',
+      'app.run(debug=False)',
+      "app.run(host='127.0.0.1', port=5000)",
+      "app.run(debug=os.environ.get('DEBUG') == '1')",
+      'app.run(debug=TrueValue, use_debug=True)',
+      'app.run(port=pick(debug=True))',
+      'app.runner(debug=True)',
+      'app.cli.run(debug=True)',
+      'asyncio.run(main(), debug=True)',
+      'tool.run(debug=True)',
+      'reply = jsonify(a)',
+      'reply.run(debug=True)',
+      'make(worker=Flask(__name__))',
+      'worker.run(debug=True)',
+      'same = other == Flask(__name__)',
+      'same.run(debug=True)',
+      'Flask(__name__).test_client().run(debug=True)',
+      'run(debug=True)',
+      '# app.run(debug=True)',
+      'DOC = """app.run(debug=True)"""',
+      "app.run(host='debug=True')",
+      'def run(self, debug=True):',
+      '    pass',
+    ].join('\n'),
+    'other.py': 'from tools import Flask\napp = Flask(__name__)\napp.run(debug=True)\n',
+    'similar.py': 'from flask_like import Flask\nimport flaskish\napp = Flask()\napp.run(debug=True)\n',
+    'text.py': '# from flask import Flask\nDOC = "import flask"\napp = Flask(__name__)\napp.run(debug=True)\n',
+  });
+  assert.deepEqual(byRule(result, FLASK_RULE), []);
+});
+
+test('repo/python-flask-debug-true caps findings and stays fast on broken files', async (t) => {
+  const start = performance.now();
+  const head = 'from flask import Flask\napp = Flask(__name__)\n';
+  const result = await scanTree(t, {
+    'many.py': `${head}${'app.run(debug=True)\n'.repeat(60)}`,
+    'open.py': `${head}${'app.run('.repeat(60000)}`,
+    'apps.py': `${head}${'a=Flask('.repeat(60000)}`,
+    'name.py': `${head}${'a'.repeat(400000)}`,
+    'spaces.py': `${head}${`a${' '.repeat(2000)}`.repeat(200)}`,
+    'dots.py': `${head}${'a. '.repeat(100000)}`,
+    'chain.py': `${head}Flask()${' '.repeat(200000)}${'.run('.repeat(40000)}`,
+  });
+  assert.equal(byRule(result, FLASK_RULE).length, 50);
+  assert.ok(performance.now() - start < 5000);
+});
+
+const HASHLIB_RULE = 'repo/python-hashlib-weak-hash';
+
+test('repo/python-hashlib-weak-hash flags weak hashes through the module and imported names', async (t) => {
+  const result = await scanTree(t, {
+    'alias.py': 'import os, hashlib as hl\ndigest = hl.sha1(data)\n',
+    'direct.py': [
+      'from hashlib import md5, sha1 as weak, new as make_hash',
+      'a = md5(data)',
+      'b = weak(data)',
+      'c = make_hash("md5", data)',
+    ].join('\n') + '\n',
+    'module.py': [
+      'import hashlib',
+      'a = hashlib.md5(data)',
+      'b = hashlib.sha1(data)',
+      'c = hashlib.new("md5", data)',
+      "d = hashlib.new('sha1')",
+      'e = hashlib.md5(data, usedforsecurity=True)',
+      'f = hashlib . md5(data)',
+      'g = hashlib.md5(b"usedforsecurity=False")',
+      'h = hashlib.md5(build(usedforsecurity=False))',
+      'i = hashlib.new(name="sha1", data=data)',
+      'j = hashlib.new(data=data, name="MD5")',
+      'k = hashlib.new("SHA-1", data)',
+      'l = hashlib.new(  # legacy, "sha256"',
+      '    "md5",',
+      '    data)',
+    ].join('\n') + '\n',
+    'star.py': 'from hashlib import *\na = md5(data)\nb = new("sha1")\n',
+  });
+  const findings = byRule(result, HASHLIB_RULE);
+  assert.deepEqual(
+    findings.map((f) => [f.file, f.line, f.column]),
+    [
+      ['alias.py', 2, 10],
+      ['direct.py', 2, 5],
+      ['direct.py', 3, 5],
+      ['direct.py', 4, 5],
+      ['module.py', 2, 5],
+      ['module.py', 3, 5],
+      ['module.py', 4, 5],
+      ['module.py', 5, 5],
+      ['module.py', 6, 5],
+      ['module.py', 7, 5],
+      ['module.py', 8, 5],
+      ['module.py', 9, 5],
+      ['module.py', 10, 5],
+      ['module.py', 11, 5],
+      ['module.py', 12, 5],
+      ['module.py', 13, 5],
+      ['star.py', 2, 5],
+      ['star.py', 3, 5],
+    ]
+  );
+  assert.equal(findings[0].severity, 'warning');
+  assert.equal(findings[0].cwe, 'CWE-328');
+  assert.match(findings[0].message, /hashlib\.sha1/);
+  assert.match(findings[6].message, /hashlib\.new\("md5"\)/);
+});
+
+test('repo/python-hashlib-weak-hash ignores strong hashes, checksums, comments and strings', async (t) => {
+  const result = await scanTree(t, {
+    'safe.py': [
+      'import hashlib',
+      'from hashlib import sha256',
+      'a = hashlib.sha256(data)',
+      'b = hashlib.blake2b(data)',
+      'c = hashlib.md5(data, usedforsecurity=False)',
+      'd = hashlib.sha1(data, usedforsecurity = False)',
+      'e = hashlib.new("sha256", data)',
+      'f = hashlib.new("md5", data, usedforsecurity=False)',
+      'g = hashlib.new(algorithm, data)',
+      'h = sha256(data)',
+      'i = hashlib.new("sha512", b"md5")',
+      'j = hashlib.md5(',
+      '    data,',
+      '    usedforsecurity=False,',
+      ')',
+    ].join('\n') + '\n',
+    'text.py': [
+      '# hashlib.md5(data) is weak',
+      'DOC = """hashlib.sha1(data)"""',
+      "MSG = 'from hashlib import md5'",
+      'md5(data)',
+    ].join('\n') + '\n',
+    'other.py': 'from helpers import md5, new\nmd5(data)\nnew("md5")\n',
+    'method.py': 'import hashlib\nself.hashlib.md5(data)\ntool.md5(data)\nname = hashlib.md5\n',
+    'defined.py': 'from hashlib import md5\n\nclass Hashes:\n    def md5(self):\n        pass\n',
+  });
+  assert.equal(byRule(result, HASHLIB_RULE).length, 0);
+});
+
+test('repo/python-hashlib-weak-hash caps findings and stays fast on broken files', async (t) => {
+  const many = await scanTree(t, {
+    'many.py': `import hashlib\n${'hashlib.md5(data)\n'.repeat(60)}`,
+  });
+  assert.equal(byRule(many, HASHLIB_RULE).length, 50);
+
+  const start = performance.now();
+  const broken = await scanTree(t, {
+    'open.py': 'hashlib.md5('.repeat(60000),
+    'imports.py': 'from hashlib import ('.repeat(20000),
+  });
+  assert.ok(byRule(broken, HASHLIB_RULE).length <= 50);
   assert.ok(performance.now() - start < 5000);
 });

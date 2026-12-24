@@ -946,3 +946,92 @@ test('container/compose-pid-ipc-host honors a service or an earlier merge that r
   assert.equal(byRule(await merged('*a, *b'), 'container/compose-pid-ipc-host').length, 0);
   assert.equal(byRule(await merged('*b, *a'), 'container/compose-pid-ipc-host').length, 1);
 });
+
+const MUTABLE_BASE_RULE = 'container/mutable-base-image';
+const BASE_DIGEST = `sha256:${'a'.repeat(64)}`;
+
+test('container/mutable-base-image flags untagged, latest and floating channel base images', async (t) => {
+  const result = await dockerScan(
+    t,
+    [
+      'FROM ubuntu',
+      'FROM node:latest',
+      'FROM debian:stable',
+      'FROM alpine:edge',
+      'FROM node:nightly',
+      'FROM rust:canary',
+      'FROM ubuntu:LATEST',
+      'FROM registry.example.com:5000/ns/app:latest',
+      'FROM --platform=linux/amd64 node:latest AS build',
+    ].join('\n'),
+  );
+  const found = byRule(result, MUTABLE_BASE_RULE);
+  assert.deepEqual(
+    found.map((entry) => [entry.line, entry.column]),
+    [[1, 1], [2, 1], [3, 1], [4, 1], [5, 1], [6, 1], [7, 1], [8, 1], [9, 1]],
+  );
+  assert.equal(found[0].severity, 'warning');
+  assert.equal(found[0].cwe, 'CWE-1357');
+  assert.match(found[0].message, /Base image "ubuntu" has no tag/);
+  assert.match(found[1].message, /Base image "node:latest" uses the latest tag/);
+  assert.match(found[2].message, /Base image "debian:stable" uses the floating "stable" tag/);
+  assert.match(found[6].message, /Base image "ubuntu:LATEST" uses the latest tag/);
+  assert.match(found[7].message, /Base image "registry\.example\.com:5000\/ns\/app:latest" uses the latest tag/);
+  for (const entry of found) assert.match(entry.message, /@sha256 digest/);
+});
+
+test('container/mutable-base-image accepts version tags, dated tags and digests', async (t) => {
+  const result = await dockerScan(
+    t,
+    [
+      'FROM node:20.11.1-bookworm-slim',
+      'FROM registry.example.com:5000/ns/app:1.2.3',
+      'FROM debian:stable-20240101',
+      `FROM alpine@${BASE_DIGEST}`,
+      `FROM node:latest@${BASE_DIGEST}`,
+      '# FROM ubuntu',
+    ].join('\n'),
+  );
+  assert.equal(byRule(result, MUTABLE_BASE_RULE).length, 0);
+});
+
+test('container/mutable-base-image skips scratch, earlier stage aliases and variables', async (t) => {
+  const result = await dockerScan(
+    t,
+    [
+      'ARG BASE=ubuntu',
+      'ARG TAG=latest',
+      'FROM scratch',
+      'FROM SCRATCH AS empty',
+      'FROM empty AS final_empty',
+      'FROM node:20 AS Build',
+      'FROM build AS runtime',
+      'FROM $BASE AS dynamic',
+      'FROM dynamic AS after_dynamic',
+      'FROM ${BASE}',
+      'FROM node:${TAG}',
+    ].join('\n'),
+  );
+  assert.equal(byRule(result, MUTABLE_BASE_RULE).length, 0);
+});
+
+test('container/mutable-base-image flags self-referenced and tagged stage names', async (t) => {
+  const selfRef = await dockerScan(t, 'FROM build AS build');
+  const selfFound = byRule(selfRef, MUTABLE_BASE_RULE);
+  assert.equal(selfFound.length, 1);
+  assert.equal(selfFound[0].line, 1);
+  assert.match(selfFound[0].message, /Base image "build" has no tag/);
+
+  const tagged = await dockerScan(t, ['FROM node:20 AS build', 'FROM build:latest'].join('\n'));
+  const taggedFound = byRule(tagged, MUTABLE_BASE_RULE);
+  assert.equal(taggedFound.length, 1);
+  assert.equal(taggedFound[0].line, 2);
+  assert.match(taggedFound[0].message, /Base image "build:latest" uses the latest tag/);
+});
+
+test('container/mutable-base-image caps findings at 100 and reports finding-limit', async (t) => {
+  const stages = Array.from({ length: 105 }, () => 'FROM ubuntu');
+  const result = await dockerScan(t, stages.join('\n'));
+  assert.equal(byRule(result, MUTABLE_BASE_RULE).length, 100);
+  assert.ok(result.diagnostics.some((entry) => entry.code === 'finding-limit'));
+});

@@ -256,6 +256,8 @@ const parsed = eval(document); // sentinel-ignore-line repo/dangerous-eval
 // sentinel-ignore-file repo/dangerous-html-sink -- generated template
 ```
 
-A marker with no rule ids suppresses every rule for its target. Text after
+A marker with nothing behind it suppresses every rule for its target. Text after
 `--` is a human reason and is ignored, so a sentence that mentions a rule id
-cannot accidentally widen a suppression.
+cannot accidentally widen a suppression. If the text in front of `--` holds no
+rule id, for example because it is mistyped, the marker suppresses nothing and
+the scan says where it is.

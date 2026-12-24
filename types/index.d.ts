@@ -1,5 +1,5 @@
 /**
- * Type definitions for sentinel-lint 0.6.0.
+ * Type definitions for sentinel-lint 0.8.1.
  *
  * The package ships no JavaScript build step, so these declarations are the
  * contract for editor and TypeScript consumers. They are hand maintained and
@@ -307,6 +307,8 @@ export interface IgnoreMap {
   fileAll: boolean;
   fileRules: Set<string>;
   lineMap: Map<number, IgnoreStore>;
+  /** Lines with a marker whose text names no rule id. It suppresses nothing. */
+  unreadLines: number[];
   isFileIgnored(ruleId?: string): boolean;
   isSuppressed(line: number, ruleId: string): boolean;
 }

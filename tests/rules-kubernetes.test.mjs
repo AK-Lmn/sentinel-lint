@@ -1107,3 +1107,299 @@ automountServiceAccountToken: true
   assert.deepEqual(await automountFindings(t, text), []);
   assert.deepEqual(await automountFindings(t, 'kind: Pod\nspec: {automountServiceAccountToken: true}\n', 'config/pod.yaml'), []);
 });
+
+async function apparmorFindings(t, text, file = 'k8s/app.yaml') {
+  const result = await scanTree(t, { [file]: text });
+  return result.findings.filter((f) => f.ruleId === 'k8s/apparmor-profile-unconfined');
+}
+
+test('k8s/apparmor-profile-unconfined flags pod-level, container-level, and legacy annotation unconfined profiles', async (t) => {
+  const workloads = [
+    ['Pod', `kind: Pod
+metadata:
+  name: web
+  annotations:
+    container.apparmor.security.beta.kubernetes.io/app: unconfined
+spec:
+  securityContext:
+    appArmorProfile:
+      type: Unconfined
+  containers:
+  - name: app
+    securityContext:
+      appArmorProfile:
+        type: Unconfined
+`],
+    ['Deployment', `kind: Deployment
+spec:
+  template:
+    metadata:
+      annotations:
+        container.apparmor.security.beta.kubernetes.io/app: unconfined
+    spec:
+      containers:
+      - name: app
+        securityContext:
+          appArmorProfile:
+            type: Unconfined
+`],
+    ['StatefulSet', `kind: StatefulSet
+spec:
+  template:
+    spec:
+      securityContext:
+        appArmorProfile:
+          type: Unconfined
+      containers: [{name: db}]
+`],
+    ['DaemonSet', `kind: DaemonSet
+spec:
+  template:
+    spec:
+      initContainers:
+      - name: init
+        securityContext:
+          appArmorProfile:
+            type: Unconfined
+      containers: [{name: agent}]
+`],
+    ['Job', `kind: Job
+spec:
+  template:
+    spec:
+      containers:
+      - name: worker
+        securityContext:
+          appArmorProfile:
+            type: Unconfined
+`],
+    ['CronJob', `kind: CronJob
+spec:
+  jobTemplate:
+    spec:
+      template:
+        metadata:
+          annotations:
+            container.apparmor.security.beta.kubernetes.io/job: unconfined
+        spec:
+          containers: [{name: job}]
+`],
+  ];
+
+  const expectedCounts = { Pod: 3, Deployment: 2, StatefulSet: 1, DaemonSet: 1, Job: 1, CronJob: 1 };
+  for (const [kind, text] of workloads) {
+    const found = await apparmorFindings(t, text);
+    assert.equal(found.length, expectedCounts[kind], kind);
+    for (const f of found) {
+      assert.equal(f.severity, 'error');
+      assert.equal(f.cwe, 'CWE-250');
+    }
+  }
+});
+
+test('k8s/apparmor-profile-unconfined leaves RuntimeDefault, Localhost, and runtime/default clean', async (t) => {
+  const clean = `kind: Pod
+metadata:
+  name: safe
+  annotations:
+    container.apparmor.security.beta.kubernetes.io/app: runtime/default
+    other.annotation/key: unconfined
+spec:
+  securityContext:
+    appArmorProfile:
+      type: RuntimeDefault
+  containers:
+  - name: app
+    securityContext:
+      appArmorProfile:
+        type: Localhost
+        localhostProfile: profiles/audit
+`;
+  assert.deepEqual(await apparmorFindings(t, clean), []);
+  assert.deepEqual(await apparmorFindings(t, 'kind: Pod\nspec: {securityContext: {appArmorProfile: {type: Unconfined}}}\n', 'config/pod.yaml'), []);
+});
+
+test('k8s/apparmor-profile-unconfined follows merge keys to an annotation', async (t) => {
+  const name = 'container.apparmor.security.beta.kubernetes.io/app';
+  const merged = `kind: Pod
+metadata:
+  annotations:
+    <<: &base
+      ${name}: unconfined
+    team: web
+spec:
+  containers: [{name: app}]
+`;
+  assert.deepEqual((await apparmorFindings(t, merged)).map((f) => f.line), [5]);
+  const replaced = merged.replace('team: web', `${name}: runtime/default`);
+  assert.deepEqual(await apparmorFindings(t, replaced), []);
+  const first = `x-safe: &safe\n  ${name}: runtime/default\nx-open: &open\n  ${name}: unconfined\n`;
+  const pod = (merges) => `${first}kind: Pod\nmetadata:\n  annotations:\n    <<: [${merges}]\nspec:\n  containers: [{name: app}]\n`;
+  assert.deepEqual(await apparmorFindings(t, pod('*safe, *open')), []);
+  assert.deepEqual((await apparmorFindings(t, pod('*open, *safe'))).map((f) => f.line), [4]);
+});
+
+test('k8s/apparmor-profile-unconfined leaves annotations alone that Kubernetes does not read', async (t) => {
+  const text = `kind: Deployment
+metadata:
+  annotations:
+    container.apparmor.security.beta.kubernetes.io/app: unconfined
+spec:
+  template:
+    spec:
+      containers: [{name: app}]
+`;
+  assert.deepEqual(await apparmorFindings(t, text), []);
+});
+
+test('k8s/apparmor-profile-unconfined reads the annotations of every pod that shares a spec', async (t) => {
+  const pod = (name, value) => `  - {kind: Pod, metadata: {annotations: {container.apparmor.security.beta.kubernetes.io/${name}: ${value}}}, spec: *spec}`;
+  const text = ['x-spec: &spec {containers: []}', 'kind: List', 'items:', pod('a', 'runtime/default'), pod('b', 'unconfined'), pod('c', 'unconfined'), ''].join('\n');
+  assert.deepEqual((await apparmorFindings(t, text)).map((f) => f.line), [5, 6]);
+});
+
+test('k8s/apparmor-profile-unconfined reads settings from many shared mappings once', async (t) => {
+  // Every pod merges the same 800 mappings, and each of them has annotations of its own.
+  const name = 'container.apparmor.security.beta.kubernetes.io';
+  const base = Array.from({ length: 800 }, (_, i) => `  - &m${i} {annotations: {<<: *all, note: "${i}"}}`);
+  const pods = Array.from({ length: 1000 }, (_, i) => `  - {kind: Pod, metadata: {<<: *merged, name: p${i}}, spec: {containers: []}}`);
+  const text = [
+    'x-all: &all', ...Array.from({ length: 1000 }, (_, i) => `  ${name}/c${i}: ${i === 999 ? 'unconfined' : 'runtime/default'}`),
+    'x-base:', ...base, `x-merged: &merged {<<: [${base.map((_, i) => `*m${i}`).join(', ')}]}`,
+    'kind: List', 'items:', ...pods,
+    '  - {kind: Pod, spec: {securityContext: {appArmorProfile: {type: Unconfined}}}}', '',
+  ].join('\n');
+  const { findings, diagnostics } = await scanTree(t, { 'k8s/app.yaml': text });
+  const lines = findings.filter((f) => f.ruleId === 'k8s/apparmor-profile-unconfined').map((f) => f.line);
+  assert.deepEqual(lines, [1001, text.split('\n').length - 1]);
+  assert.deepEqual(diagnostics.filter((d) => d.code === 'yaml-work-limit'), []);
+});
+
+test('k8s/apparmor-profile-unconfined reads many annotations in many pods to the end', async (t) => {
+  const names = Array.from({ length: 3000 }, (_, i) => `container.apparmor.security.beta.kubernetes.io/c${i}`);
+  const base = `x-base: &base\n${names.map((name) => `  ${name}: runtime/default\n`).join('')}kind: List\nitems:\n`;
+  const pod = (annotations) => `- {kind: Pod, metadata: {annotations: ${annotations}}, spec: {containers: [{name: app}]}}\n`;
+  const start = performance.now();
+  const result = await scanTree(t, { 'k8s/app.yaml': base + pod('{<<: *base}').repeat(1000) + pod(`{"${names[0]}": unconfined}`) });
+  assert.equal(result.findings.filter((f) => f.ruleId === 'k8s/apparmor-profile-unconfined').length, 1);
+  assert.ok(performance.now() - start < 5000);
+});
+
+const WRITABLE_ROOT_RULE = 'k8s/writable-root-filesystem';
+
+async function writableRootFindings(t, text, file = 'k8s/workload.yaml') {
+  return byRule(await scanTree(t, { [file]: text }), WRITABLE_ROOT_RULE);
+}
+
+test('k8s/writable-root-filesystem flags every container list in every workload', async (t) => {
+  for (const kind of ['Pod', 'Deployment', 'DaemonSet', 'StatefulSet', 'ReplicaSet', 'Job', 'CronJob']) {
+    const keys = kind === 'Pod' ? ['spec'] : kind === 'CronJob'
+      ? ['spec', 'jobTemplate', 'spec', 'template', 'spec'] : ['spec', 'template', 'spec'];
+    for (const container of ['containers', 'initContainers', 'ephemeralContainers']) {
+      const indent = '  '.repeat(keys.length);
+      const lines = [
+        `kind: ${kind}`, ...keys.map((key, index) => `${'  '.repeat(index)}${key}:`),
+        `${indent}${container}:`, `${indent}- name: app`, `${indent}  securityContext:`,
+        `${indent}    readOnlyRootFilesystem: false # temporary`,
+      ];
+      const found = await writableRootFindings(t, `${lines.join('\n')}\n`);
+      assert.deepEqual(found.map((f) => [f.line, f.column]), [[lines.length, indent.length + 5]], `${kind}/${container}`);
+      assert.equal(found[0].severity, 'warning');
+      assert.equal(found[0].cwe, 'CWE-732');
+      assert.match(found[0].message, /readOnlyRootFilesystem: false/);
+    }
+  }
+});
+
+test('k8s/writable-root-filesystem reads flow, Lists, anchors, merge keys and CRLF', async (t) => {
+  const flow = 'items: [{kind: Pod, spec: {containers: [{securityContext: {"readOnlyRootFilesystem": False}}]}}]';
+  assert.deepEqual((await writableRootFindings(t, `kind: List\n${flow}\n`)).map((f) => [f.line, f.column]),
+    [[2, flow.indexOf('"readOnly') + 1]]);
+  const shared = [
+    'kind: Pod', 'spec:', '  containers:', '  - securityContext: &shared', '      readOnlyRootFilesystem: false',
+    '  - securityContext: *shared', '  - securityContext: {<<: *shared, readOnlyRootFilesystem: true}',
+    '  - securityContext: {<<: *shared, runAsNonRoot: true}', '',
+  ];
+  for (const newline of ['\n', '\r\n']) {
+    assert.deepEqual((await writableRootFindings(t, shared.join(newline))).map((f) => f.line), [5]);
+  }
+  const helm = pod(['      securityContext:', '        {{- if .Values.debug }}', '        readOnlyRootFilesystem: false', '        {{- end }}']);
+  assert.equal((await writableRootFindings(t, helm, 'charts/app/templates/pod.yaml')).length, 1);
+});
+
+test('k8s/writable-root-filesystem leaves read-only, unset and unrelated settings clean', async (t) => {
+  for (const value of ['true', '"false"', '!!str false', '{{ .Values.readOnly }}', '']) {
+    assert.deepEqual(await writableRootFindings(t, pod([
+      '      securityContext:', `        readOnlyRootFilesystem: ${value}`, '        # readOnlyRootFilesystem: false',
+    ])), [], value);
+  }
+  assert.deepEqual(await writableRootFindings(t, pod(['      image: app:1.0.0'])), []);
+  // The setting exists only on containers, not on the pod or beside the context.
+  assert.deepEqual(await writableRootFindings(t, pod([
+    '      readOnlyRootFilesystem: false', '      args:', '      - "readOnlyRootFilesystem: false"',
+    '  securityContext:', '    readOnlyRootFilesystem: false',
+  ])), []);
+  const finding = pod(['      securityContext: {readOnlyRootFilesystem: false}']);
+  assert.deepEqual(await writableRootFindings(t, finding.replace('kind: Pod', 'kind: ConfigMap')), []);
+  assert.deepEqual(await writableRootFindings(t, finding, 'config/pod.yaml'), []);
+  assert.equal((await writableRootFindings(t, Array(105).fill(finding).join('---\n'))).length, 100);
+});
+
+const HOST_PORT_RULE = 'k8s/host-port-exposed';
+
+async function hostPortFindings(t, text, file = 'k8s/workload.yaml') {
+  return byRule(await scanTree(t, { [file]: text }), HOST_PORT_RULE);
+}
+
+test('k8s/host-port-exposed flags every container list in every workload', async (t) => {
+  for (const kind of ['Pod', 'Deployment', 'DaemonSet', 'StatefulSet', 'ReplicaSet', 'Job', 'CronJob']) {
+    const keys = kind === 'Pod' ? ['spec'] : kind === 'CronJob'
+      ? ['spec', 'jobTemplate', 'spec', 'template', 'spec'] : ['spec', 'template', 'spec'];
+    for (const container of ['containers', 'initContainers', 'ephemeralContainers']) {
+      const indent = '  '.repeat(keys.length);
+      const lines = [
+        `kind: ${kind}`, ...keys.map((key, index) => `${'  '.repeat(index)}${key}:`),
+        `${indent}${container}:`, `${indent}- name: app`, `${indent}  ports:`,
+        `${indent}  - containerPort: 80`, `${indent}    hostPort: 8080 # temporary`,
+      ];
+      const found = await hostPortFindings(t, `${lines.join('\n')}\n`);
+      assert.deepEqual(found.map((f) => [f.line, f.column]), [[lines.length, indent.length + 5]], `${kind}/${container}`);
+      assert.equal(found[0].severity, 'warning');
+      assert.equal(found[0].cwe, 'CWE-668');
+      assert.match(found[0].message, /hostPort/);
+    }
+  }
+});
+
+test('k8s/host-port-exposed reads each port, flow, Lists, anchors, merge keys and CRLF', async (t) => {
+  const flow = 'items: [{kind: Pod, spec: {containers: [{ports: [{hostPort: 80}, {containerPort: 1}, {"hostPort": 443}]}]}}]';
+  assert.deepEqual((await hostPortFindings(t, `kind: List\n${flow}\n`)).map((f) => [f.line, f.column]),
+    [[2, flow.indexOf('hostPort') + 1], [2, flow.indexOf('"hostPort"') + 1]]);
+  const shared = [
+    'kind: Pod', 'spec:', '  containers:', '  - ports: &ports', '    - &port', '      hostPort: 80',
+    '  - ports: *ports', '  - ports:', '    - {<<: *port, hostPort: 0}', '    - {<<: *port, protocol: UDP}',
+    '---', 'kind: Pod', 'spec:', '  containers:', '  - ports: [{hostPort: 81}]', '',
+  ];
+  for (const newline of ['\n', '\r\n']) {
+    assert.deepEqual((await hostPortFindings(t, shared.join(newline))).map((f) => f.line), [6, 15]);
+  }
+  for (const value of ['+80', '0x50', '0o120', '0b1010000', '8_080', '80.0', '!!int "80"']) {
+    assert.equal((await hostPortFindings(t, pod(['      ports:', `      - hostPort: ${value}`]))).length, 1, value);
+  }
+});
+
+test('k8s/host-port-exposed leaves zero, unset and unrelated ports clean', async (t) => {
+  for (const value of ['0', '0x0', '0.0', '-1', '"80"', '!!str 80', 'http', '{{ .Values.port }}', '']) {
+    assert.deepEqual(await hostPortFindings(t, pod([
+      '      ports:', '      - containerPort: 80', `        hostPort: ${value}`, '        # hostPort: 80',
+    ])), [], value);
+  }
+  assert.deepEqual(await hostPortFindings(t, pod([
+    '      hostPort: 80', '      args: ["hostPort: 80"]', '      ports: {hostPort: 80}',
+    '      livenessProbe: {httpGet: {port: 80, hostPort: 80}}', '  ports:', '  - hostPort: 80',
+  ])), []);
+  const finding = pod(['      ports: [{hostPort: 80}]']);
+  assert.deepEqual(await hostPortFindings(t, finding.replace('kind: Pod', 'kind: Service')), []);
+  assert.deepEqual(await hostPortFindings(t, finding, 'config/pod.yaml'), []);
+  assert.equal((await hostPortFindings(t, Array(105).fill(finding).join('---\n'))).length, 100);
+});
