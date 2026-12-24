@@ -1218,3 +1218,32 @@ spec:
   assert.deepEqual(await apparmorFindings(t, clean), []);
   assert.deepEqual(await apparmorFindings(t, 'kind: Pod\nspec: {securityContext: {appArmorProfile: {type: Unconfined}}}\n', 'config/pod.yaml'), []);
 });
+
+test('k8s/apparmor-profile-unconfined follows merge keys to an annotation', async (t) => {
+  const name = 'container.apparmor.security.beta.kubernetes.io/app';
+  const merged = `kind: Pod
+metadata:
+  annotations:
+    <<: &base
+      ${name}: unconfined
+    team: web
+spec:
+  containers: [{name: app}]
+`;
+  assert.deepEqual((await apparmorFindings(t, merged)).map((f) => f.line), [5]);
+  const replaced = merged.replace('team: web', `${name}: runtime/default`);
+  assert.deepEqual(await apparmorFindings(t, replaced), []);
+});
+
+test('k8s/apparmor-profile-unconfined leaves annotations alone that Kubernetes does not read', async (t) => {
+  const text = `kind: Deployment
+metadata:
+  annotations:
+    container.apparmor.security.beta.kubernetes.io/app: unconfined
+spec:
+  template:
+    spec:
+      containers: [{name: app}]
+`;
+  assert.deepEqual(await apparmorFindings(t, text), []);
+});

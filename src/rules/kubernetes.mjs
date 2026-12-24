@@ -680,7 +680,16 @@ export const apparmorProfileUnconfinedRule = defineRule({
   fix: 'Set appArmorProfile.type to RuntimeDefault or Localhost with an approved profile, and remove any unconfined AppArmor pod annotations.',
   appliesTo: KUBERNETES_GLOBS,
   check(ctx) {
-    const keys = [...CONTAINER_KEYS, 'securityContext', 'appArmorProfile', 'type', 'metadata', 'annotations'];
+    // The name of the container is part of the key, so look up the ones that are
+    // unconfined somewhere in the file. An own entry can still replace a merged one.
+    const unconfined = new Set();
+    for (const yaml of readManifest(ctx)) {
+      visitEntries(yaml, (entry) => {
+        const key = scalarNode(entry.key)?.value;
+        if (key?.startsWith(APPARMOR_ANNOTATION_PREFIX) && scalarNode(entry.value)?.value === 'unconfined') unconfined.add(key);
+      });
+    }
+    const keys = [...CONTAINER_KEYS, 'securityContext', 'appArmorProfile', 'type', 'metadata', 'annotations', ...unconfined];
     return checkPodSpecs(ctx, keys, (spec, settings, add, _addAt, template) => {
       const contexts = new Set([...follow(settings, spec, ['securityContext']), ...containerContexts(settings, spec)]);
       for (const context of contexts) {
@@ -693,12 +702,11 @@ export const apparmorProfileUnconfinedRule = defineRule({
         }
       }
       for (const annotations of follow(settings, template, ['metadata', 'annotations'])) {
-        if (annotations?.kind !== 'map') continue;
-        for (const entry of annotations.entries) {
-          const key = scalarNode(entry.key)?.value;
-          if (typeof key !== 'string' || !key.startsWith(APPARMOR_ANNOTATION_PREFIX)) continue;
-          if (lowerWord(scalarNode(entry.value)) === 'unconfined') {
-            add(entry, 'This pod annotation disables AppArmor confinement. Use runtime/default or securityContext.appArmorProfile.type: RuntimeDefault.');
+        for (const key of unconfined) {
+          for (const setting of settings.find(annotations, key)) {
+            if (scalarNode(setting.value)?.value === 'unconfined') {
+              add(setting, 'This pod annotation disables AppArmor confinement. Use runtime/default or securityContext.appArmorProfile.type: RuntimeDefault.');
+            }
           }
         }
       }
