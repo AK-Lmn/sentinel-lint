@@ -439,6 +439,8 @@ test('actions/expression-dataflow follows text that a builtin stores under a nam
     ': ${x:="$T"}\neval "$x"',
     ': "${x=$T}"\ntar $x',
     'bash -c \'eval "$1"\' _ "$T"',
+    'x=$(printf -v y %s "$T"; echo "$y")\ntar $x',
+    'x=$(: "${y:=$T}"; echo "$y")\ntar $x',
   ]);
   await accepts(t, [
     'set -- "$T"\necho "$1"',
@@ -474,6 +476,8 @@ test('actions/expression-dataflow reports attacker text in arithmetic', async (t
     '[[ $T =~ ^[0-9] ]] || exit 1\n(( T ))',
     '[[ $T =~ ^.*[0-9]$ ]] || exit 1\n(( T ))',
     '[[ $T =~ ^[0-9]+$ ]] || exit 1\nT="$T$NAME"\ntar $T',
+    'x="$T"\n[[ $T =~ ^[0-9]+$ ]] || exit 1\nx+="$T"\n(( x ))',
+    'x="$T"\n[[ $T =~ ^[0-9]+$ ]] && x="$T"\n(( x ))',
   ]);
   await accepts(t, [
     // A number, by a test or because a program printed it.
