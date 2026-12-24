@@ -573,6 +573,52 @@ test('repo/python-subprocess-shell-true flags subprocess calls with shell=True',
   );
 });
 
+test('repo/python-subprocess-shell-true flags calls under an imported name', async (t) => {
+  const result = await scanTree(t, {
+    'app.py': [
+      'from subprocess import run, Popen as P',
+      'import subprocess as sp',
+      '',
+      'run(cmd, shell=True)',
+      'P(cmd, shell=True)',
+      'sp.run(cmd, shell=True)',
+      'from subprocess import (',
+      '    check_output,',
+      '    PIPE,',
+      ')',
+      'check_output(cmd, shell=True)',
+      'import os, subprocess as sub',
+      'sub.call(cmd, shell=True)',
+    ].join('\n') + '\n',
+  });
+  const findings = byRule(result, 'repo/python-subprocess-shell-true');
+  assert.deepEqual(
+    findings.map((f) => f.line),
+    [4, 5, 6, 11, 13]
+  );
+});
+
+test('repo/python-subprocess-shell-true ignores a name that was not imported from subprocess', async (t) => {
+  const result = await scanTree(t, {
+    'bare.py': 'run(cmd, shell=True)\nsp.run(cmd, shell=True)\n',
+    'other.py': 'from helpers import run\nrun(cmd, shell=True)\n',
+    'other-module.py': 'from helpers import subprocess as sp\nsp.run(cmd, shell=True)\n',
+    'commented.py': [
+      '# from subprocess import run',
+      '# import subprocess as sp',
+      'DOC = "from subprocess import Popen as P"',
+      'run(cmd, shell=True)',
+      'sp.run(cmd, shell=True)',
+      'P(cmd, shell=True)',
+    ].join('\n') + '\n',
+    'not-a-function.py': 'from subprocess import PIPE as run\nrun(cmd, shell=True)\n',
+    'plain.py': 'import subprocess\nsp.run(cmd, shell=True)\n',
+    'wrapper.py': 'from subprocess import call\n\nclass Tool:\n    def call(self, cmd, shell=True):\n        pass\n',
+    'nested.py': 'from subprocess import run\nrun(build(shell=True))\nrun(cmd, shell=False)\n',
+  });
+  assert.equal(byRule(result, 'repo/python-subprocess-shell-true').length, 0);
+});
+
 test('repo/python-subprocess-shell-true ignores comments, strings and near-misses', async (t) => {
   const result = await scanTree(t, {
     'clean.py': [

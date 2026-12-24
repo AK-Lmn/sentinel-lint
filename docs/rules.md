@@ -1224,9 +1224,12 @@ self-signed certificates, configure the trusted CA certificate with
 - Files: `**/*.py`
 
 Flags Python calls to `subprocess.run`, `subprocess.Popen`, `subprocess.call`,
-`subprocess.check_call` and `subprocess.check_output` that pass `shell=True`.
-Comments and string literals are masked so documentation or examples mentioning
-`shell=True` do not trigger findings.
+`subprocess.check_call` and `subprocess.check_output` that pass `shell=True`,
+including under an imported name such as `from subprocess import run`,
+`from subprocess import Popen as P` or `import subprocess as sp`. A bare
+`run(...)` with no such import is not reported. Comments and string literals
+are masked so documentation or examples mentioning `shell=True`, or an import
+in a comment or string, do not trigger findings.
 
 Invoking a system shell with `shell=True` enables OS command injection if any
 part of the command comes from untrusted input.
