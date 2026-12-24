@@ -34,6 +34,10 @@ A security release. Update if you use sentinel-lint to block pull requests.
 
 - `container/curl-pipe-shell` and `agent/shell-override-instruction` reported every `sh -c` near a `curl` and any pipe, for example `sh -c "curl ... | tar xz"`. In a Dockerfile, a script that is plain enough to be read in full and gives nothing to a shell is no longer reported. A script with variables, backslashes, joined quotes or unknown programs still is.
 - `actions/expression-dataflow` reported an env value that can only be fixed text, true or false, for example `${{ inputs.full && '--all' || '' }}`.
+- `actions/expression-dataflow` reported variables without quotes in `[[ ]]`, where bash does not split them, and numbers, hashes and states that a known command looked up, for example `$(gh pr view "$PR" --json state --jq .state)`. The output of any other command still counts as untrusted.
+- `agent/exfiltration-instruction` reported a normal API call with its own credential in the `Authorization` header of `curl` or `wget`.
+- `agent/invisible-zero-width-unicode` reported the joiners that Arabic and Indic spelling needs.
+- `repo/committed-dotenv` and `mcp/plaintext-secret` reported more kinds of placeholders, `true`, `false` and local addresses.
 
 ### Added
 
@@ -55,7 +59,7 @@ A security release. Update if you use sentinel-lint to block pull requests.
   - one of those files as a symbolic link to a file that the scan did not read
   - a file or folder that cannot be read, or folders more than 32 levels deep
   - a rule or plugin that fails, or a file that is too large or too deeply nested for a rule
-  - a file with more than 100 findings of one rule, for the rules that stop there
+  - a file with more findings of one rule than the rule lists: 50 for tokens and hidden characters, 100 for some other rules
   - a file that goes over a work limit, for example one that repeats a large block through YAML aliases or holds many quotes or lists that never close
 
   Raise the limit or exclude the path. `--fail-on off` and `fail-on: none` still never fail after a scan.
