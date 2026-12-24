@@ -678,6 +678,17 @@ reported, because Kubernetes rejects it. The rule does not render Helm templates
 so a templated value or `kind` is not reported. Other kinds, including custom
 resources, are ignored.
 
+## k8s/share-process-namespace
+
+- Severity: warning
+- CWE: CWE-250
+- Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
+
+Reports `shareProcessNamespace: true` in a Pod spec or workload pod template,
+including CronJobs. Containers that share a process namespace can see each
+other's processes, send signals when permitted and inspect information under
+`/proc`. Omit the setting or set it to `false` to keep processes isolated.
+
 ## k8s/allow-privilege-escalation
 
 - Severity: error

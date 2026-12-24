@@ -111,6 +111,38 @@ test('k8s/privileged-container ignores the same words outside a container spec',
 
 const HOST_RULE = 'k8s/host-network-enabled';
 
+test('k8s/share-process-namespace flags a Pod and a CronJob template with boolean true', async (t) => {
+  const result = await scanTree(t, {
+    'k8s/workload.yaml': [
+      'kind: Pod',
+      'spec:',
+      '  shareProcessNamespace: true',
+      '---',
+      'kind: CronJob',
+      'spec:',
+      '  jobTemplate:',
+      '    spec:',
+      '      template:',
+      '        spec:',
+      '          hostPID: &enabled true',
+      '          shareProcessNamespace: *enabled',
+      '',
+    ].join('\n'),
+  });
+  const findings = byRule(result, 'k8s/share-process-namespace');
+  assert.deepEqual(findings.map(({ line, column }) => [line, column]), [[3, 3], [12, 11]]);
+});
+
+test('k8s/share-process-namespace ignores false, omitted, quoted and misplaced settings', async (t) => {
+  const result = await scanTree(t, {
+    'k8s/false.yaml': 'kind: Pod\nspec: { shareProcessNamespace: false }\n',
+    'k8s/omitted.yaml': 'kind: Pod\nspec: { containers: [{ name: app, image: nginx }] }\n',
+    'k8s/quoted.yaml': 'kind: Pod\nspec: { shareProcessNamespace: "true" }\n',
+    'k8s/misplaced.yaml': 'kind: ConfigMap\ndata: { shareProcessNamespace: true }\n',
+  });
+  assert.deepEqual(byRule(result, 'k8s/share-process-namespace'), []);
+});
+
 async function hostPositions(t, text, file = 'k8s/workload.yaml') {
   const result = await scanTree(t, { [file]: text });
   return byRule(result, HOST_RULE).map((finding) => [finding.line, finding.column]);
