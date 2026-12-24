@@ -49,7 +49,7 @@ An env value that can only be fixed text, true or false, such as
 Not covered: `defaults.run.shell`, and untrusted text that arrives through a step output or a matrix
 value. The `script:` input of `actions/github-script` has its own rule, below.
 
-[`--fix`](configuration.md#fixing-findings) can repair most findings of this rule.
+[`--fix`](configuration.md#fixing-findings) can repair many findings of this rule.
 
 ## actions/github-script-injection
 

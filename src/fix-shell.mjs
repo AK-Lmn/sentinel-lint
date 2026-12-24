@@ -36,6 +36,12 @@ export const REASONS = Object.freeze({
   function: 'it is passed to a function of the script',
   variableName: 'it chooses the name of a shell variable',
   powershell: 'only a double quoted string that is printed or assigned is changed in PowerShell',
+  powershellUse: 'the value may be used as more than printed text',
+  fileUse: 'the value is written to a file, and the script also runs or reads files',
+  alias: 'the script uses an alias, so a command may not be what it looks like',
+  coproc: 'the script uses coproc',
+  outputProcess: 'the script uses >(...), which hands output to a command',
+  freeText: 'it has no quotes and is free text, so quoting would change how the shell reads it',
 });
 
 const PREFIX_WORDS = new Set(['then', 'do', 'else', 'elif', 'if', 'while', 'until', '!', 'time', '{']);
@@ -73,6 +79,18 @@ const SPECIAL_VARIABLE =
   /^(?:PATH|IFS|ENV|SHELL|SHELLOPTS|BASHOPTS|BASH_ENV|BASH_FUNC.*|PS[0-4]|PROMPT_COMMAND|EDITOR|VISUAL|PAGER|LD_.*|DYLD_.*|GIT_.*|NODE_OPTIONS|NODE_PATH|PYTHONPATH|PYTHONSTARTUP|PYTHONHOME|PERL5?OPT|PERL5?LIB|RUBYOPT|RUBYLIB|JAVA_TOOL_OPTIONS|MAKEFLAGS)$/;
 const SCRIPT_FILE = /\.(?:sh|bash|zsh|ksh|py|js|mjs|cjs|ts|rb|pl|php|lua|ps1|psm1|cmd|bat)$/i;
 const RUNNER_FILE = /GITHUB_(?:ENV|PATH)(?![A-Za-z0-9_])/;
+// Targets that may be written without a look at what the script reads.
+const SAFE_TARGET = /^("?)(?:\$(\{?)(GITHUB_(?:OUTPUT|ENV|STEP_SUMMARY))(\}?)|\/dev\/(?:null|stdout|stderr))\1$/;
+const OUTPUT_OPERATORS = new Set(['>', '>>', '>|', '&>', '&>>', '<>', '>&']);
+// Commands that never run or read a file that they are given.
+const NO_FILE_USE = new Set([
+  'echo', 'printf', 'true', 'false', ':', 'exit', 'return', 'break', 'continue', 'cd', 'pushd', 'popd', 'mkdir', 'pwd',
+  'sleep', 'date', 'test', '[', '[[', 'export', 'local', 'declare', 'typeset', 'readonly', 'unset', 'shift', 'set',
+  'tee', 'tr', 'read', 'for', 'select', 'case', 'in', 'esac', 'done', 'fi', 'then', 'do', 'else', 'function', '}',
+]);
+// Words that hide what a name runs, looked for where the reader does not go.
+const HIDDEN_ALIAS = /(?:^|[^A-Za-z0-9_-])alias(?![A-Za-z0-9_-])/;
+const HIDDEN_COPROC = /(?:^|[^A-Za-z0-9_-])coproc(?![A-Za-z0-9_-])/;
 const ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]\u0000]*\])?\+?=/;
 const OPERATOR = /<<<|<<-|<<|<&|<>|<\(|>>|>&|>\||>\(|&>>|&>|&&|\|\||\|&|;;&|;;|;&|[<>;|&]/y;
 
@@ -92,6 +110,9 @@ class ScriptReader {
     this.commands = [];
     this.arithmetic = [];
     this.functions = new Set();
+    // Why nothing in the whole script can be changed.
+    this.scriptReason = null;
+    this.hasBacktick = false;
   }
 
   read() {
@@ -101,6 +122,13 @@ class ScriptReader {
 
   fail() {
     throw new Unreadable();
+  }
+
+  /** Look at text that is run but not read, or is read elsewhere. */
+  checkHidden(source) {
+    if (source.includes('>(')) this.scriptReason ??= REASONS.outputProcess;
+    if (HIDDEN_ALIAS.test(source)) this.scriptReason ??= REASONS.alias;
+    if (HIDDEN_COPROC.test(source)) this.scriptReason ??= REASONS.coproc;
   }
 
   newCommand(parent) {
@@ -197,6 +225,8 @@ class ScriptReader {
 
   readBacktick(command, word) {
     this.pos += 1;
+    this.hasBacktick = true;
+    const open = this.pos;
     this.within('backtick', () => {
       for (;;) {
         if (this.pos >= this.text.length) this.fail();
@@ -208,6 +238,7 @@ class ScriptReader {
         if (char === '\\' && !this.expressionAt.has(this.pos)) this.pos += 1;
       }
     });
+    this.checkHidden(this.text.slice(open, this.pos - 1));
     if (word !== null) word.text += HOLE;
   }
 
@@ -243,6 +274,7 @@ class ScriptReader {
         if (this.takeExpression('parameter', command, word)) continue;
         const char = this.text[this.pos];
         if (char === '}') break;
+        if (char === '>' && this.text[this.pos + 1] === '(') this.scriptReason ??= REASONS.outputProcess;
         if (char === '\n' && this.openHeredocs > 0) this.fail();
         if (char === '\\') this.takeEscape(command, word);
         else if (char === '"') this.nested(() => this.readDouble(command, word));
@@ -543,6 +575,7 @@ class ScriptReader {
         continue;
       }
       if (operator === '<(' || operator === '>(') {
+        if (operator === '>(') this.scriptReason ??= REASONS.outputProcess;
         ensureWord();
         this.pos += 2;
         this.readSubstitution(command, word);
@@ -649,6 +682,181 @@ function isJqArgument(words, index) {
   return index >= 2 && (words[index - 2].text === '--arg' || words[index - 2].text === '--argjson');
 }
 
+/** Why a command may run what it gets on stdin, including through the script. */
+function stdinReason(command, reader) {
+  const info = describeCommand(command);
+  if (reader.functions.has(command.words[info.index]?.text)) return REASONS.function;
+  if (['for', 'select', 'case'].includes(info.name)) return REASONS.dynamicCommand;
+  // After "{ read x" or "if read x" the next command gets the rest of stdin.
+  if (READERS.has(info.name) && command.words.slice(0, info.index).some((word) => word.text === '{' || word.text === 'if')) {
+    return REASONS.dynamicCommand;
+  }
+  return codeReason(command, null, true) ?? command.loopReason ?? null;
+}
+
+/**
+ * Every command in a loop can read what the loop gets. Mark the first and the
+ * last command of a loop with a reason when one of them may run it.
+ */
+function markLoops(reader) {
+  const open = [];
+  for (const [position, command] of reader.commands.entries()) {
+    const info = describeCommand(command);
+    const leading = command.words.slice(0, info.index + 1).map((word) => word.text);
+    if (leading.some((text) => text === 'while' || text === 'until' || text === 'for' || text === 'select')) {
+      open.push({ command, position, reason: null });
+    }
+    const loop = open[open.length - 1];
+    if (loop === undefined) continue;
+    if (reader.functions.has(command.words[info.index]?.text)) loop.reason ??= REASONS.function;
+    else if (info.name !== null && !info.fixed) loop.reason ??= REASONS.dynamicCommand;
+    else if (STDIN_CODE.has(info.name) || STDIN_CODE_AT_START.has(info.name)) loop.reason ??= REASONS.code;
+    else if (info.name !== null && INTERPRETERS.test(info.name) && !runsScriptFile(command.words, info.index, null)) {
+      loop.reason ??= REASONS.code;
+    }
+    if (command.words[0]?.text !== 'done') continue;
+    open.pop();
+    loop.command.loopReason = loop.reason;
+    loop.command.loop = [loop.position, position];
+    command.loopReason = loop.reason;
+    const outer = open[open.length - 1];
+    if (outer !== undefined) outer.reason ??= loop.reason;
+  }
+}
+
+/** Why no expression of the script can be changed, or null. */
+function wholeScriptReason(reader) {
+  for (const command of reader.commands) {
+    const { words } = command;
+    const info = describeCommand(command);
+    let index = 0;
+    while (index < words.length) {
+      const { text } = words[index];
+      const leads = PREFIX_WORDS.has(text) || WRAPPERS.has(baseName(text)) || text.startsWith('-') || assignedName(words[index]) !== null;
+      if (!leads) break;
+      index += 1;
+    }
+    const name = words[index]?.text;
+    if (name === 'alias') return REASONS.alias;
+    if (name === 'coproc') return REASONS.coproc;
+    if (words.some((word) => word.text === 'expand_aliases' || word.text.startsWith('BASH_ALIASES'))) return REASONS.alias;
+    const runsText = info.name === 'eval' || info.name === 'trap'
+      || (info.name !== null && INTERPRETERS.test(info.name) && words.some((word) => /^-[a-z]*c$/.test(word.text)));
+    if (runsText) reader.checkHidden(reader.text.slice(command.start, command.end));
+  }
+  return reader.scriptReason;
+}
+
+/** Whether something in the script runs or reads a file. */
+function usesFiles(reader) {
+  if (reader.hasBacktick) return true;
+  return reader.commands.some((command) => {
+    const fromFile = command.redirects.some(({ operator, word }) => {
+      if (operator !== '<' && operator !== '<>') return false;
+      const target = reader.text.slice(word.start, word.end);
+      return !target.startsWith('<(') && target !== '/dev/null';
+    });
+    if (fromFile) return true;
+    const info = describeCommand(command);
+    const program = command.words[info.index]?.text;
+    if (program === undefined || reader.functions.has(program)) return false;
+    if (program === 'date') return command.words.some((word) => /^(?:-[a-zA-Z]*[fr]|--file|--reference)/.test(word.text));
+    if (program === 'cat') return command.words.slice(info.index + 1).some((word) => !word.text.startsWith('-'));
+    return !NO_FILE_USE.has(program);
+  });
+}
+
+/** The GITHUB_ files that the script also uses in another way than writing. */
+function reusedTargets(reader) {
+  const reused = new Set();
+  for (const command of reader.commands) {
+    const info = describeCommand(command);
+    if (info.name === 'tee') continue;
+    for (const word of command.words) {
+      const source = reader.text.slice(word.start, word.end);
+      for (const [name] of source.matchAll(/GITHUB_(?:OUTPUT|ENV|STEP_SUMMARY)/g)) reused.add(name);
+    }
+  }
+  return reused;
+}
+
+/** Whether a command itself puts something into a file. */
+function writesFile(command, reader, reused) {
+  const isUnsafe = (word) => {
+    const match = SAFE_TARGET.exec(reader.text.slice(word.start, word.end));
+    if (match === null) return true;
+    return match[3] !== undefined && ((match[2] === '') !== (match[4] === '') || reused.has(match[3]));
+  };
+  const redirected = command.redirects.some(({ operator, word }) => {
+    if (!OUTPUT_OPERATORS.has(operator)) return false;
+    if (operator === '>&' && /^(?:[0-9]+-?|-)$/.test(word.text)) return false;
+    return isUnsafe(word);
+  });
+  if (redirected) return true;
+  const { words } = command;
+  const info = describeCommand(command);
+  if (info.name === null || PRINTERS.has(info.name)) return false;
+  // The last program name seen that writes to one of its own arguments.
+  let writer = null;
+  return words.slice(info.index).some((word) => {
+    const { text } = word;
+    if (/^\/(?:dev\/(?:stdin|fd\/0)|proc\/self\/fd\/0)$/.test(text) || text.startsWith('--output=')) return true;
+    if (writer === 'tee' && !text.startsWith('-') && isUnsafe(word)) return true;
+    if (writer === 'dd' && text.startsWith('of=')) return true;
+    if (writer === 'sort' && /^(?:-[a-zA-Z]*o|--output)/.test(text)) return true;
+    const name = baseName(text);
+    if (name === 'tee' || name === 'dd' || name === 'sort') writer = name;
+    return name === 'sponge';
+  });
+}
+
+function dumpsVariables(command) {
+  const info = describeCommand(command);
+  const operands = command.words.slice(info.index + 1).filter((word) => !word.text.startsWith('-'));
+  if (info.name === null) return command.words.some((word) => word.text === 'env');
+  if (info.name === 'printenv') return true;
+  return ['set', 'export', 'declare', 'typeset'].includes(info.name)
+    && (operands.length === 0 || command.words.some((word) => word.text === '-p'));
+}
+
+/**
+ * Where the script writes files: per command, for everything before the end of
+ * a block, or everywhere after "exec". Also the names that reach a written file.
+ */
+function collectFileWrites(reader) {
+  const reused = reusedTargets(reader);
+  const own = new Map(reader.commands.map((command) => [command, writesFile(command, reader, reused)]));
+  for (const command of reader.commands) command.writes = own.get(command);
+  // What is piped into a loop can be written by any command inside it.
+  const before = [0];
+  for (const command of reader.commands) before.push(before[before.length - 1] + (own.get(command) ? 1 : 0));
+  for (const command of reader.commands) {
+    if (command.loop !== undefined && before[command.loop[1] + 1] > before[command.loop[0]]) command.writes = true;
+  }
+  // Later stages of a pipeline come later in the list.
+  for (let index = reader.commands.length - 1; index >= 0; index -= 1) {
+    const command = reader.commands[index];
+    command.writes ||= command.next?.writes === true;
+  }
+  let blockEnd = -1;
+  let isEverywhere = false;
+  let any = false;
+  for (const command of reader.commands) {
+    if (!command.writes) continue;
+    any = true;
+    const info = describeCommand(command);
+    if (info.name === 'exec' || (command.words[info.index - 1]?.text === 'exec' && info.name === null)) isEverywhere = true;
+    if (command.words.length === 1 && command.words[0].text === 'exec') isEverywhere = true;
+    if (CLOSER_WORDS.has(command.words[0]?.text) || reader.functions.has(command.words[info.index]?.text)) {
+      blockEnd = Math.max(blockEnd, command.start);
+    }
+  }
+  const writes = (command) => isEverywhere || command.writes || command.start < blockEnd;
+  // "env > file" writes every variable, the new one too.
+  const dumps = reader.commands.some((command) => writes(command) && dumpsVariables(command));
+  return { writes, dumps, names: any ? collectWrittenNames(reader, writes) : new Set() };
+}
+
 /** Why the output of a command must not carry the value. */
 function outputReason(command, text) {
   const targets = command.redirects.filter(({ operator }) => operator.includes('>')).map(({ word }) => word);
@@ -661,7 +869,7 @@ function outputReason(command, text) {
 }
 
 /** Follow a pipeline: a reason in what the command writes to. Kept per command. */
-function downstreamReason(command, text) {
+function downstreamReason(command, reader) {
   const stages = [];
   let stage = command;
   while (stage !== null && stage.downstream === undefined) {
@@ -671,7 +879,7 @@ function downstreamReason(command, text) {
   while (stages.length > 0) {
     stage = stages.pop();
     const { next } = stage;
-    stage.downstream = outputReason(stage, text) ?? (next === null ? null : codeReason(next, null, true) ?? next.downstream);
+    stage.downstream = outputReason(stage, reader.text) ?? (next === null ? null : stdinReason(next, reader) ?? next.downstream);
   }
   return command.downstream;
 }
@@ -680,41 +888,56 @@ function identifiers(text) {
   return text.match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? [];
 }
 
+// A space cannot be part of a name, so this stands for "what read gets".
+const FED = ' read';
+
+function sourceOf(command, text) {
+  return [[command.start, command.end], ...command.heredocs].map(([start, end]) => text.slice(start, end)).join('\n');
+}
+
+/** The variables that "read" and its relatives fill. */
+function readTargets(command) {
+  const info = describeCommand(command);
+  if (!READERS.has(info.name)) return [];
+  const words = command.words.slice(info.index + 1).map((word) => word.text);
+  return [...words, info.name === 'read' ? 'REPLY' : 'MAPFILE'];
+}
+
 /**
- * Names that some command uses as code, together with the names copied into
- * them. Only names matter, so this may say yes too often and never too rarely.
+ * For each variable, the names it can get its value from: by assignment, "for",
+ * "printf -v", or "read" fed by anything the script pipes or redirects.
  */
-function collectCodeNames(reader) {
+function collectSources(reader) {
   const { text } = reader;
-  const names = new Set();
   const sources = new Map();
-  const addAll = (slice) => {
-    for (const name of identifiers(slice)) names.add(name);
+  const link = (name, from) => {
+    if (!sources.has(name)) sources.set(name, new Set());
+    for (const source of from) sources.get(name).add(source);
   };
-  for (const [start, end] of reader.arithmetic) addAll(text.slice(start, end));
+  let pipedBlockEnd = -1;
   for (const command of reader.commands) {
+    const info = describeCommand(command);
     for (const word of command.words) {
       const name = assignedName(word);
-      if (name === null) continue;
-      if (!sources.has(name)) sources.set(name, new Set());
-      for (const source of identifiers(text.slice(word.start, word.end))) sources.get(name).add(source);
+      if (name !== null) link(name, identifiers(text.slice(word.start, word.end)));
     }
-    const reason = codeReason(command, null, false);
-    const isCode = reason !== null && reason !== REASONS.dynamicCommand;
-    if (isCode) {
-      command.words.forEach((word, index) => {
-        if (!isJqArgument(command.words, index)) addAll(text.slice(word.start, word.end));
-      });
+    if (info.name === 'for' || info.name === 'select') link(command.words[info.index + 1]?.text ?? FED, identifiers(sourceOf(command, text)));
+    if (info.name === 'printf' && command.words[info.index + 1]?.text === '-v') {
+      link(command.words[info.index + 2]?.text ?? FED, identifiers(sourceOf(command, text)));
     }
-    const input = codeReason(command, null, true);
-    if (input !== null && input !== REASONS.dynamicCommand) {
-      for (const [start, end] of command.heredocs) addAll(text.slice(start, end));
-    }
-    if (isCode || downstreamReason(command, text) !== null) {
-      addAll(text.slice(command.start, command.end));
-      for (const [start, end] of command.heredocs) addAll(text.slice(start, end));
-    }
+    for (const name of readTargets(command)) link(name, [FED]);
+    const feeds = command.next !== null || command.heredocs.length > 0
+      || command.redirects.some(({ operator }) => operator === '<<<' || operator === '<');
+    if (!feeds) continue;
+    link(FED, identifiers(sourceOf(command, text)));
+    if (CLOSER_WORDS.has(command.words[0]?.text)) pipedBlockEnd = Math.max(pipedBlockEnd, command.start);
   }
+  if (pipedBlockEnd > 0) link(FED, identifiers(text.slice(0, pipedBlockEnd)));
+  return sources;
+}
+
+/** Add every name that the given names get their value from. */
+function withSources(names, sources) {
   const queue = [...names];
   while (queue.length > 0) {
     for (const source of sources.get(queue.pop()) ?? []) {
@@ -726,13 +949,62 @@ function collectCodeNames(reader) {
   return names;
 }
 
+/** Variables whose value can end up in a written file, directly or by copies. */
+function collectWrittenNames(reader, writes) {
+  const names = new Set();
+  for (const command of reader.commands) {
+    if (!writes(command) && !reader.functions.has(command.words[describeCommand(command).index]?.text)) continue;
+    for (const name of identifiers(sourceOf(command, reader.text))) names.add(name);
+  }
+  return withSources(names, collectSources(reader));
+}
+
+/**
+ * Names that some command uses as code, together with the names copied into
+ * them. Only names matter, so this may say yes too often and never too rarely.
+ */
+function collectCodeNames(reader) {
+  const { text } = reader;
+  const names = new Set();
+  const addAll = (slice) => {
+    for (const name of identifiers(slice)) names.add(name);
+  };
+  for (const [start, end] of reader.arithmetic) addAll(text.slice(start, end));
+  // A function that reads "$1" can run it, so then what it is given counts too.
+  const calls = [];
+  let runsSomething = false;
+  for (const command of reader.commands) {
+    if (reader.functions.has(command.words[describeCommand(command).index]?.text)) calls.push(command);
+    const reason = codeReason(command, null, false);
+    const isCode = reason !== null && reason !== REASONS.dynamicCommand;
+    if (isCode) {
+      command.words.forEach((word, index) => {
+        if (!isJqArgument(command.words, index)) addAll(text.slice(word.start, word.end));
+      });
+    }
+    const input = stdinReason(command, reader);
+    if (input !== null && input !== REASONS.dynamicCommand) {
+      for (const [start, end] of command.heredocs) addAll(text.slice(start, end));
+      for (const { operator, word } of command.redirects) {
+        if (operator === '<<<') addAll(text.slice(word.start, word.end));
+      }
+    }
+    runsSomething ||= isCode || (input !== null && input !== REASONS.dynamicCommand);
+    if (isCode || downstreamReason(command, reader) !== null) {
+      addAll(text.slice(command.start, command.end));
+      for (const [start, end] of command.heredocs) addAll(text.slice(start, end));
+    }
+  }
+  if (runsSomething && /\$\{?[0-9@*]/.test(text)) {
+    for (const call of calls) addAll(text.slice(call.start, call.end));
+  }
+  return withSources(names, collectSources(reader));
+}
+
 /** Variables that "read" and its relatives fill, whatever feeds them. */
 function collectReadNames(reader) {
   const names = [];
-  for (const command of reader.commands) {
-    const info = describeCommand(command);
-    if (READERS.has(info.name)) names.push(...command.words.slice(info.index + 1).map((word) => word.text));
-  }
+  for (const command of reader.commands) names.push(...readTargets(command));
   return names;
 }
 
@@ -742,6 +1014,15 @@ const PLAIN_REFERENCE = /^github\.(?:head_ref|ref_name|ref|sha|event\.[A-Za-z0-9
 function isOneValue(expression) {
   const parts = expression.split('||').map((part) => part.trim());
   return parts.every((part) => PLAIN_REFERENCE.test(part) && !/^github\.event\.(?:inputs|client_payload)\b/.test(part));
+}
+
+// Git allows no spaces, "*", "?", "[" or backslash in these.
+const BRANCH_NAME = /^(?:github\.(?:head_ref|base_ref|ref|ref_name)|github\.event\.(?:ref|(?:pull_request|merge_group)\.(?:head|base)\.ref|merge_group\.(?:head|base)_ref|workflow_run\.head_branch|repository\.default_branch|pull_request\.(?:head|base)\.repo\.default_branch))$/i;
+
+/** True when every value the expression can have is a git branch name. */
+function isBranchName(expression) {
+  const parts = expression.split('||').map((part) => part.trim());
+  return parts.every((part) => BRANCH_NAME.test(part) || /^'[A-Za-z0-9._/-]+'$/.test(part));
 }
 
 /** The content of every string literal in an expression. */
@@ -775,8 +1056,7 @@ const CONTEXT_REASONS = Object.freeze({
 });
 
 /** Check one expression. Returns a reason, or null when it can be replaced. */
-function siteReason(site, reader, codeNames, readNames) {
-  const { text } = reader;
+function siteReason(site, reader, codeNames, readNames, files) {
   if (Object.hasOwn(CONTEXT_REASONS, site.context)) return CONTEXT_REASONS[site.context];
   if (/[$`\\"'\n]/.test(literals(site.expression.text))) return REASONS.builtText;
 
@@ -784,6 +1064,9 @@ function siteReason(site, reader, codeNames, readNames) {
   let { command, word } = site;
   let stdin = site.heredoc === true;
   let direct = true;
+  let toFile = false;
+  // Whether the value can reach whatever "read" fills.
+  let isRead = false;
   while (command !== null && command !== undefined) {
     const info = describeCommand(command);
     let index = -1;
@@ -815,22 +1098,28 @@ function siteReason(site, reader, codeNames, readNames) {
       }
     }
     if (index > info.index || stdin) {
-      const reason = codeReason(command, index === -1 ? null : index, stdin);
+      const reason = codeReason(command, index === -1 ? null : index, stdin)
+        ?? (stdin ? stdinReason(command, reader) : null);
       if (reason !== null) return reason;
     }
-    const reason = downstreamReason(command, text);
+    const reason = downstreamReason(command, reader);
     if (reason !== null) return reason;
-    if (stdin || command.next !== null) copies.push(...readNames());
+    isRead ||= stdin || command.next !== null;
     if (direct && site.context === 'unquoted') {
-      const unquoted = unquotedReason(site, info, index);
+      const unquoted = unquotedReason(site, info, index)
+        ?? (isBranchName(site.expression.text) ? null : REASONS.freeText);
       if (unquoted !== null) return unquoted;
     }
+    if (files() !== null && files().writes(command)) toFile = true;
     direct = false;
     stdin = false;
     word = command.parent?.word ?? null;
     command = command.parent?.command ?? null;
   }
-  return copies.some((name) => codeNames().has(name)) ? REASONS.laterCode : null;
+  if (copies.some((name) => codeNames().has(name)) || (isRead && readNames(codeNames()))) return REASONS.laterCode;
+  const isFiled = files() !== null
+    && (toFile || files().dumps || copies.some((name) => files().names.has(name)) || (isRead && readNames(files().names)));
+  return isFiled ? REASONS.fileUse : null;
 }
 
 /** How the variable is written in the place the expression was in. */
@@ -867,11 +1156,26 @@ export function planPosixScript(text, expressions, wanted) {
     if (error instanceof Unreadable) return plan;
     throw error;
   }
+  markLoops(reader);
+  const scriptReason = wholeScriptReason(reader);
+  if (scriptReason !== null) {
+    for (const start of wanted) plan.set(start, { reason: scriptReason });
+    return plan;
+  }
 
   let names = null;
   const codeNames = () => (names ??= collectCodeNames(reader));
+  // Whether "read" fills one of the names. Looked up once for each set of names.
   let read = null;
-  const readNames = () => (read ??= collectReadNames(reader));
+  const answers = new Map();
+  const readNames = (names) => {
+    read ??= collectReadNames(reader);
+    if (!answers.has(names)) answers.set(names, read.some((name) => names.has(name)));
+    return answers.get(names);
+  };
+  // Null when nothing runs or reads a file, so writing one does not matter.
+  let written;
+  const files = () => (written === undefined ? (written = usesFiles(reader) ? collectFileWrites(reader) : null) : written);
 
   // A block or a function can send everything printed inside it to a shell.
   let blockReason = null;
@@ -880,7 +1184,7 @@ export function planPosixScript(text, expressions, wanted) {
     const info = describeCommand(command);
     const isBlock = CLOSER_WORDS.has(command.words[0]?.text) || reader.functions.has(command.words[info.index]?.text);
     if (!isBlock || command.start <= blockEnd) continue;
-    const reason = downstreamReason(command, text);
+    const reason = downstreamReason(command, reader);
     if (reason === null) continue;
     blockReason = reason;
     blockEnd = command.start;
@@ -889,7 +1193,7 @@ export function planPosixScript(text, expressions, wanted) {
   for (const site of reader.sites) {
     const { start } = site.expression;
     if (!wanted.has(start)) continue;
-    const reason = start < blockEnd ? blockReason : siteReason(site, reader, codeNames, readNames);
+    const reason = start < blockEnd ? blockReason : siteReason(site, reader, codeNames, readNames, files);
     plan.set(start, reason === null ? replacementFor(site, text) : { reason });
   }
   return plan;
@@ -900,13 +1204,42 @@ export function planPosixScript(text, expressions, wanted) {
 const POWERSHELL_UNREADABLE = /[\u2018-\u201f]|@["']|<#|#>/;
 const POWERSHELL_CODE =
   /(?:^|[^A-Za-z0-9_-])(?:iex|icm|saps|invoke-expression|invoke-command|start-process|start-job|add-type|scriptblock|cmd|bash|sh|wsl|pwsh|powershell|python[0-9.]*|node|ruby|perl|php|foreach-object|out-file|set-content|add-content|tee-object)(?![A-Za-z0-9_])|\s-(?:c|command|encodedcommand|e|eval)\s|&\s*["'$({A-Za-z]|(?:^|[\n;|{(])\s*\.\s|GITHUB_(?:ENV|PATH)/i;
-const POWERSHELL_LINE =
-  /^\s*(?:\$[A-Za-z_][A-Za-z0-9_]*\s*=\s*|(?:Write-(?:Host|Output|Warning|Error|Verbose|Debug|Information)|echo)\s+)S\s*$/i;
+const PRINT_COMMAND = String.raw`(?:Write-(?:Host|Output|Warning|Error|Verbose|Debug|Information)|echo)`;
+const PRINTED_STRING = new RegExp(String.raw`^\s*${PRINT_COMMAND}\s+S\s*$`, 'i');
+const ASSIGNED_STRING = /^\s*\$([A-Za-z_][A-Za-z0-9_]*)\s*=\s*S\s*$/;
+// A print of strings and plain variables, without a pipe or a redirect.
+const PLAIN_PRINT = new RegExp(
+  String.raw`^\s*${PRINT_COMMAND}(?:\s+(?:S|\$\{?[A-Za-z_][A-Za-z0-9_:]*\}?|-NoNewline|-(?:Foreground|Background)Color\s+[A-Za-z]+))+\s*$`,
+  'i',
+);
+// What these print can be taken by the block around them.
+const TO_PIPELINE = /^\s*(?:Write-Output|echo)\s/i;
+// Ways to reach a variable without writing "$name".
+const HIDDEN_VARIABLE = /(?:^|[^A-Za-z0-9_-])(?:get-variable|gv|psvariable|set-alias|new-alias|sal|nal)(?![A-Za-z0-9_-])|variable:|getvariable|function\s+(?:write-|echo)|\$executioncontext|-(?:out|pipeline|error|warning|information)variable|\$error(?![A-Za-z0-9_])/i;
+// Variables that PowerShell reads by itself.
+const AUTOMATIC_VARIABLE = /^(?:_|args|input|ofs|env|psdefaultparametervalues|.*preference)$/i;
+const MENTION = /[$@]\{?(?:[A-Za-z]+:)?([A-Za-z0-9_]+)/g;
+
+/** Names of variables that are used for more than printing and assigning. */
+function usedVariables(lines) {
+  const used = new Set();
+  for (const line of lines) {
+    const assigned = ASSIGNED_STRING.exec(line.shape)?.[1].toLowerCase();
+    const isPrint = PLAIN_PRINT.test(line.shape) && !(line.depth > 0 && TO_PIPELINE.test(line.shape));
+    const isPlain = line.simple && !line.code.includes('$(');
+    for (const [, name] of line.code.matchAll(MENTION)) {
+      const lower = name.toLowerCase();
+      if (!isPlain || (!isPrint && assigned !== lower)) used.add(lower);
+    }
+  }
+  return used;
+}
 
 /**
  * The same for PowerShell, for the two simplest shapes only: a double quoted
- * string that is printed or assigned. PowerShell hands arguments of other
- * programs over in ways that quoting cannot make safe on Windows.
+ * string that is printed, or assigned to a variable that is only printed.
+ * PowerShell hands arguments of other programs over in ways that quoting cannot
+ * make safe on Windows.
  */
 export function planPowerShellScript(text, expressions, wanted) {
   const plan = new Map([...wanted].map((start) => [start, { reason: REASONS.powershell }]));
@@ -916,24 +1249,27 @@ export function planPowerShellScript(text, expressions, wanted) {
     return plan;
   }
   const expressionAt = new Map(expressions.map((expression) => [expression.start, expression]));
+  const lines = [];
   let sites = [];
   let shape = '';
+  let code = '';
   let quote = null;
   let simple = true;
+  let depth = 0;
+  let lineDepth = 0;
+  // The line goes on from the one before it.
+  let continued = false;
+  let previous = '';
   const finishLine = () => {
-    if (simple && quote === null && POWERSHELL_LINE.test(shape)) {
-      for (const { start, end, text: expression } of sites) {
-        if (/[$`"\n\u2018-\u201f]/.test(literals(expression))) {
-          plan.set(start, { reason: REASONS.builtText });
-          continue;
-        }
-        const isPlain = /[\s"]/.test(text[end] ?? ' ');
-        plan.set(start, { start, end, render: (name) => (isPlain ? `$env:${name}` : `\${env:${name}}`) });
-      }
-    }
+    lines.push({ shape, code, sites, simple: simple && !continued && quote === null, depth: lineDepth });
+    const trimmed = shape.trim();
+    if (trimmed !== '') previous = trimmed;
+    continued = code.endsWith('`') || /(?:[=|,&]|(?<!\+)\+|(?<!-)-)$/.test(previous);
     sites = [];
     shape = '';
+    code = '';
     simple = true;
+    lineDepth = depth;
   };
   for (let index = 0; index < text.length; index += 1) {
     const expression = expressionAt.get(index);
@@ -941,23 +1277,32 @@ export function planPowerShellScript(text, expressions, wanted) {
     if (expression !== undefined) {
       if (quote !== '"') simple = false;
       if (wanted.has(index)) sites.push(expression);
+      code += '0';
       index = expression.end - 1;
     } else if (char === '\n') {
       // A string over several lines would need more than one line of context.
       if (quote !== null) return plan;
       finishLine();
     } else if (char === '`') {
+      code += char;
       if (expressionAt.has(index + 1) || text[index + 1] === '\n') simple = false;
-      else index += 1;
+      else {
+        code += text[index + 1] ?? '';
+        index += 1;
+      }
     } else if (quote !== null) {
+      code += char;
       if (char === '$' && (text[index + 1] === '(' || expressionAt.has(index + 1))) simple = false;
       if (char !== quote) continue;
-      if (text[index + 1] === quote) index += 1;
-      else {
+      if (text[index + 1] === quote) {
+        code += quote;
+        index += 1;
+      } else {
         quote = null;
         shape += 'S';
       }
     } else if (char === '"' || char === "'") {
+      code += char;
       quote = char;
     } else if (char === '#' && (index === 0 || /\s/.test(text[index - 1]))) {
       while (index + 1 < text.length && text[index + 1] !== '\n') {
@@ -969,10 +1314,34 @@ export function planPowerShellScript(text, expressions, wanted) {
         }
       }
     } else {
+      code += char;
       shape += char;
+      if (char === '{' || char === '(') depth += 1;
+      if (char === '}' || char === ')') depth -= 1;
     }
   }
   finishLine();
+
+  // A pipe at the start of a line continues the line above it.
+  const isPiped = lines.some((line) => line.shape.trimStart().startsWith('|'));
+  const isHidden = HIDDEN_VARIABLE.test(lines.map((line) => line.code).join('\n'));
+  const used = usedVariables(lines);
+  for (const line of lines) {
+    if (!line.simple) continue;
+    const name = ASSIGNED_STRING.exec(line.shape)?.[1];
+    if (name === undefined && !PRINTED_STRING.test(line.shape)) continue;
+    const isUsed = isPiped || (name === undefined
+      ? isHidden || (line.depth > 0 && TO_PIPELINE.test(line.shape))
+      : isHidden || AUTOMATIC_VARIABLE.test(name) || used.has(name.toLowerCase()));
+    for (const { start, end, text: expression } of line.sites) {
+      if (isUsed) plan.set(start, { reason: REASONS.powershellUse });
+      else if (/[$`"\n\u2018-\u201f]/.test(literals(expression))) plan.set(start, { reason: REASONS.builtText });
+      else {
+        const isPlain = /[\s"]/.test(text[end] ?? ' ');
+        plan.set(start, { start, end, render: (variable) => (isPlain ? `$env:${variable}` : `\${env:${variable}}`) });
+      }
+    }
+  }
   return plan;
 }
 

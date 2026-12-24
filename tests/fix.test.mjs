@@ -131,15 +131,13 @@ test('comments above run stay with it, and text of a block scalar is not taken f
 test('each shell context gets the form it needs', async (t) => {
   const cases = [
     [`echo "a ${ISSUE}b"`, 'echo "a ${ISSUE_TITLE}b"'],
-    [`echo ${ISSUE}`, 'echo "$ISSUE_TITLE"'],
-    [`echo --t=${ISSUE}.txt`, 'echo --t="$ISSUE_TITLE".txt'],
     [`echo '${ISSUE}'`, 'echo "$ISSUE_TITLE"'],
     [`echo 'a ${ISSUE} b'`, `echo 'a '"$ISSUE_TITLE"' b'`],
     [`echo '${ISSUE}${ISSUE}'`, `echo "$ISSUE_TITLE"''"$ISSUE_TITLE"`],
     [`cat <<EOF\n"${ISSUE}" it's\nEOF`, `cat <<EOF\n"$ISSUE_TITLE" it's\nEOF`],
     [`cat <<-EOF | tr a b\n\t${ISSUE}_x\n\tEOF`, 'cat <<-EOF | tr a b\n\t${ISSUE_TITLE}_x\n\tEOF'],
     [`T=$(echo "${ISSUE}" | tr a b)\necho "$T"`, 'T=$(echo "$ISSUE_TITLE" | tr a b)\necho "$T"'],
-    [`if [ ${ISSUE} = x ]; then echo y; fi`, 'if [ "$ISSUE_TITLE" = x ]; then echo y; fi'],
+    [`if [ "${ISSUE}" = x ]; then echo y; fi`, 'if [ "$ISSUE_TITLE" = x ]; then echo y; fi'],
     [`case "${ISSUE}" in\n  a|b) echo y ;;\nesac`, 'case "$ISSUE_TITLE" in\n  a|b) echo y ;;\nesac'],
     [`function f() {\n  echo "${ISSUE}"\n}\nf`, 'function f() {\n  echo "$ISSUE_TITLE"\n}\nf'],
     [`python3 tool.py "${ISSUE}"`, 'python3 tool.py "$ISSUE_TITLE"'],
@@ -203,12 +201,12 @@ test('a place where a quoted variable is not safe or not the same is skipped wit
   }
 });
 
-test('an unquoted input could be a list of arguments, a branch name or title is one value', async (t) => {
+test('an unquoted input could be a list of arguments, a branch name is one value', async (t) => {
   const input = await fixScript(t, './deploy ${{ inputs.flags }}');
   assert.match(input.reasons[0], /several arguments/);
   assert.match((await fixScript(t, './deploy ${{ github.event.client_payload.x }}')).reasons[0], /several arguments/);
   assert.equal((await fixScript(t, './deploy "${{ inputs.flags }}"')).run, './deploy "$INPUT_FLAGS"');
-  assert.equal((await fixScript(t, './deploy --f=${{ inputs.flags }}')).run, './deploy --f="$INPUT_FLAGS"');
+  assert.match((await fixScript(t, './deploy --f=${{ inputs.flags }}')).reasons[0], /free text/);
   assert.equal((await fixScript(t, 'git checkout ${{ github.head_ref }}')).run, 'git checkout "$HEAD_REF"');
 });
 
@@ -551,5 +549,214 @@ test('large inputs are planned quickly', async (t) => {
     const { fixed } = planFixes(result);
     assert.ok(Date.now() - started < 10000, `took ${Date.now() - started} ms`);
     assert.equal(fixed.length, expected);
+  }
+});
+
+const V = ISSUE;
+
+/** Each script stays as it is, and every reason for it matches. */
+async function assertSkipped(t, cases, reason, extra = '') {
+  for (const script of cases) {
+    const result = await fixScript(t, script, extra);
+    assert.equal(result.run, script);
+    assert.ok(result.reasons.length > 0, `no finding: ${script}`);
+    for (const given of result.reasons) assert.match(given, reason, script);
+  }
+}
+
+/** Each script is fixed completely. */
+async function assertFixed(t, cases, extra = '') {
+  for (const script of cases) {
+    const result = await fixScript(t, script, extra);
+    assert.deepEqual(result.reasons, [], script);
+    assert.ok(!result.run.includes('github.event.issue'), script);
+  }
+}
+
+test('a value that is written to a file is skipped when the script runs or reads files', async (t) => {
+  const write = `printf '%s\\n' "${V}"`;
+  await assertSkipped(t, [
+    `${write} > copy.txt\nsh copy.txt`,
+    `${write} > copy.txt\nread -r U < copy.txt\neval "$U"`,
+    `${write} >> copy.txt\n. ./copy.txt`,
+    `${write} >| copy.txt\nsource copy.txt`,
+    `${write} &> copy.txt\nbash < copy.txt`,
+    `${write} 1> copy.txt\nU=$(cat copy.txt)`,
+    `${write} >& copy.txt\n./copy.txt`,
+    `${write} | tee copy.txt\nsh copy.txt`,
+    `${write} | tr a b | tee -a "$F"\nsh copy.txt`,
+    `${write} | dd of=copy.txt\nsh copy.txt`,
+    `${write} | cp /dev/stdin copy.txt\nsh copy.txt`,
+    `{ ${write}; } > copy.txt\nsh copy.txt`,
+    `( ${write} ) > copy.txt\nsh copy.txt`,
+    `if true; then\n  ${write}\nfi > copy.txt\nsh copy.txt`,
+    `f() { ${write}; }\nf > copy.txt\nsh copy.txt`,
+    `exec > copy.txt\n${write}\nsh copy.txt`,
+    `exec 3>copy.txt\n${write} >&3\nsh copy.txt`,
+    `cat > copy.txt <<EOF\n${V}\nEOF\nsh copy.txt`,
+    `T="${V}"\necho "$T" > copy.txt\nsh copy.txt`,
+    `T="${V}"\nU="a $T"\ncat <<EOF > copy.txt\n$U\nEOF\nmake`,
+    `echo "${V}" | { read -r T; echo "$T" > copy.txt; }\nsh copy.txt`,
+    `for i in 1 2; do\n  [ -f copy.txt ] && sh copy.txt\n  ${write} > copy.txt\ndone`,
+    `${write} > copy.txt\nU=\`cat copy.txt\`\necho "$U"`,
+    `${write} >> "$GITHUB_OUTPUT"\nsh "$GITHUB_OUTPUT"`,
+    `GITHUB_OUTPUT=copy.txt\n${write} >> "$GITHUB_OUTPUT"\nsh copy.txt`,
+    `${write} | while read -r; do echo "$REPLY" > copy.txt; done\nsh copy.txt`,
+    `${write} | while read -r l; do cat > copy.txt; done\nsh copy.txt`,
+    `export T="${V}"\nenv > copy.txt\nsh copy.txt`,
+  ], /written to a file|script file|later uses|not a fixed name/);
+  await assertSkipped(t, [
+    `T="${V}"\nfor U in "$T"; do eval "$U"; done`,
+    `T="${V}"\necho "$T" | { read -r U; eval "$U"; }`,
+  ], /later uses|unsafe way/);
+  await assertFixed(t, [
+    `${write} > copy.txt`,
+    `${write} > copy.txt\necho done\nexit 0`,
+    `mkdir -p out\ncat > out/copy.txt <<EOF\n${V}\nEOF`,
+    `${write} >> "$GITHUB_OUTPUT"\nsh build.sh`,
+    `${write} >> $GITHUB_STEP_SUMMARY\nnpm test`,
+    `${write} | tee -a "\${GITHUB_STEP_SUMMARY}"\nnpm test`,
+    `${write} > /dev/null 2>&1\nnpm test`,
+    `${write} >&2\nnpm test`,
+    `${write}\nnpm test > log.txt\ncat log.txt`,
+  ]);
+});
+
+test('a value that is piped or fed into a function of the script is skipped', async (t) => {
+  const write = `printf '%s\\n' "${V}"`;
+  await assertSkipped(t, [
+    `fn() { sh; }\n${write} | fn`,
+    `function fn { sh; }\n${write} | fn`,
+    `function fn() ( sh )\n${write} |\n  fn`,
+    `fn() { sh; }\n${write} | tr a b | "fn"`,
+    `fn() { sh; }\n${write} | \\\n  \\fn`,
+    `${write} | fn\nfn() { sh; }`,
+    `fn() { sh; }\n{ ${write}; } | fn`,
+    `fn() { sh; }\nfn <<< "${V}"`,
+    `fn() { sh; }\nfn <<EOF\n${V}\nEOF`,
+    `fn() { sh; }\n${write} | while read -r l; do fn; done`,
+    `fn() { sh; }\nwhile read -r l; do fn; done <<< "${V}"`,
+    `T="${V}"\nfn() { sh; }\necho "$T" | fn`,
+    `T="${V}"\nfn() { eval "$1"; }\nfn "$T"`,
+    `T="${V}"\nfn() { local x="$1"; eval "$x"; }\nfn "$T"`,
+  ], /function of the script|later uses|unsafe way|not a fixed name/);
+  await assertSkipped(t, [
+    `${write} | while read -r l; do sh; done`, `${write} | for i in 1; do sh; done`, `${write} | { read -r x\nsh; }`,
+    `${write} | if read -r x; then sh; fi`,
+  ], /as code|not a fixed name/);
+  await assertFixed(t, [`fn() { sh; }\nfn < /dev/null\n${write} | tr a b`, `fn() { echo ok; }\n${write}\nfn`]);
+});
+
+test('a script with output process substitution, an alias or coproc is skipped whole', async (t) => {
+  const write = `printf '%s\\n' "${V}"`;
+  await assertSkipped(t, [
+    `${write} > >(sh)`,
+    `${write} | tee >(sh)`,
+    `exec > >(sh)\necho "${V}"`,
+    `echo "${V}"\nls | tee >(wc -l)`,
+    `X=$(${write} > >(sh))`,
+    `${write} | tee \${F:->(sh)}`,
+    `echo "${V}"\necho \`tee >(sh) < x\``,
+    `eval 'exec > >(sh)'\necho "${V}"`,
+  ], /hands output to a command|as code/);
+  await assertSkipped(t, [
+    `alias ev='eval'\nev "echo ${V}"`,
+    `"alias" ev=eval\nev "echo ${V}"`,
+    `\\alias ev=eval\nev "echo ${V}"`,
+    `al''ias ev=eval\nev "echo ${V}"`,
+    `builtin alias ev=eval\nev "echo ${V}"`,
+    `if true; then alias ev=eval; fi\nev "echo ${V}"`,
+    `f() { alias ev=eval; }\nf\nev "echo ${V}"`,
+    `shopt -s expand_aliases\nBASH_ALIASES[ev]=eval\nev "echo ${V}"`,
+    `eval 'alias ev=eval'\nev "echo ${V}"`,
+    `echo "${V}"\nalias ll='ls -l'`,
+  ], /alias/);
+  await assertSkipped(t, [
+    `coproc "${V}" runner.sh`,
+    `echo "${V}"\ncoproc cat`,
+    `coproc NAME { sh; }\necho "${V}" >&"\${NAME[1]}"`,
+  ], /coproc/);
+  await assertFixed(t, [
+    `# alias, coproc and >(sh) are only words here\necho "${V}"`,
+    `echo "use alias or coproc, or >(cat)" "${V}"`,
+    `vercel alias set a b\necho "${V}"`,
+    `diff <(sort a) <(sort b)\necho "${V}"`,
+  ]);
+});
+
+test('PowerShell keeps a variable that is used for more than printing', async (t) => {
+  const shell = '        shell: pwsh\n';
+  const set = `$t = "${V}"`;
+  await assertSkipped(t, [
+    `${set}\nInvoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $t }`,
+    `${set}\nInvoke-WmiMethod -Class Win32_Process -Name Create -ArgumentList $t`,
+    `${set}\nwmic process call create $t`,
+    `${set}\nschtasks /create /tn x /tr $t /sc once /st 00:00`,
+    `${set}\nFoo \${t}`,
+    `${set}\nFoo $T`,
+    `${set}\nFoo $script:t`,
+    `${set}\nFoo @t`,
+    `${set}\nFoo "run $t"`,
+    `${set}\nWrite-Host "$($t)"`,
+    `${set}\nWrite-Host "$(Foo $t)"`,
+    `${set}\nFoo (Get-Variable t).Value`,
+    `${set}\nFoo (gv t -ValueOnly)`,
+    `${set}\nFoo $variable:t`,
+    `${set}\n$u = $t\nFoo $u`,
+    `${set}\nWrite-Output $t | Foo`,
+    `${set}\nWrite-Output $t\n| Foo`,
+    `${set}\nWrite-Host $t > a.txt`,
+    `${set}\n$c = $(\n  Write-Output $t\n)\nFoo $c`,
+    `function f {\n  Write-Output "${V}"\n}\nFoo (f)`,
+    `$c =\n  Write-Output "${V}"\nFoo $c`,
+    `Foo $t\n${set}`,
+    `$OFS = "${V}"`,
+    `Set-Alias echo Foo\necho "${V}"`,
+    `${set}\nFoo $ExecutionContext.SessionState.PSVariable.GetValue('t')`,
+  ], /more than printed text|double quoted string/, shell);
+  await assertFixed(t, [
+    `${set}\nWrite-Host $t`,
+    `${set}\nWrite-Host "title: $t \${t}" -ForegroundColor Green\necho $T\n# Foo $t`,
+    `$t = "default"\n${set}\nWrite-Output "$t"`,
+    `${set}\nFoo $title`,
+    `if ($true) {\n  Write-Host "${V}"\n}`,
+  ], shell);
+});
+
+test('without quotes only a branch name is fixed', async (t) => {
+  await assertSkipped(t, [
+    `printf '%s\\n' ${V}`,
+    `echo ${V}`,
+    `echo --t=${V}.txt`,
+    `[ ${V} = x ]`,
+    `case ${V} in a) echo y ;; esac`,
+    `T=${V}`,
+    `cat <<< ${V}`,
+    `echo x$(printf %s ${V})`,
+    'echo ${{ github.event.pull_request.body }}',
+    'echo ${{ github.head_ref || github.event.pull_request.title }}',
+  ], /free text/);
+  for (const name of [
+    'github.head_ref', 'github.event.pull_request.head.ref', 'github.event.pull_request.base.ref',
+    'github.event.workflow_run.head_branch', "github.head_ref || 'main'",
+  ]) {
+    const result = await fixScript(t, `echo \${{ ${name} }}`);
+    assert.deepEqual(result.reasons, [], name);
+  }
+});
+
+test('large scripts with written files and many variables are planned quickly', async (t) => {
+  const many = (line) => Array.from({ length: 900 }, (_, index) => line(index)).join('');
+  const inputs = [
+    HEAD + `      - run: |\n${many((n) => `          v${n}="${ISSUE}"; echo "$v${n}" > f${n}\n`)}          sh x\n`,
+    HEAD + `      - run: |\n${many((n) => `          while read -r a${n}; do\n`)}${many(() => '          done\n')}          echo "${ISSUE}" > f; sh f\n`,
+    HEAD + `      - shell: pwsh\n        run: |\n${many((n) => `          $v${n} = "${ISSUE}"\n          Write-Host $v${n}\n`)}`,
+  ];
+  for (const text of inputs) {
+    const root = await makeTree(t, repo(text));
+    const result = await scan({ root });
+    const started = Date.now();
+    planFixes(result);
+    assert.ok(Date.now() - started < 10000, `took ${Date.now() - started} ms`);
   }
 });
