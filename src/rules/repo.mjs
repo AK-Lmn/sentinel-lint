@@ -966,17 +966,26 @@ function topLevelArguments(args) {
   return out;
 }
 
-/** Where the first argument of a masked call ends, or -1 when there is only one. */
-function firstArgumentEnd(args) {
+/** Offset and text of each argument of a masked call. */
+function maskedArguments(args) {
+  const parts = [];
   let depth = 0;
+  let start = 0;
   for (let index = 0; index < args.length; index += 1) {
     const char = args[index];
     if (char === '(' || char === '[' || char === '{') depth += 1;
     else if (char === ')' || char === ']' || char === '}') depth = Math.max(0, depth - 1);
-    else if (char === ',' && depth === 0) return index;
+    else if (char === ',' && depth === 0) {
+      parts.push({ offset: start, part: args.slice(start, index) });
+      start = index + 1;
+    }
   }
-  return -1;
+  parts.push({ offset: start, part: args.slice(start) });
+  return parts;
 }
+
+// An argument that is one string, in masked text, where its contents are blank.
+const MASKED_STRING_ARGUMENT_RE = /^(\s*(?<keyword>name\s*=\s*)?[rRfFuU]?('''|"""|'|"))(?<blank>\s*)\3\s*$/;
 
 /**
  * Where hashlib.md5, hashlib.sha1 or hashlib.new with a weak name is called,
@@ -1032,10 +1041,15 @@ function weakHashCalls(masked, text, onLimit) {
       findings.push({ index: call.index, algorithm: original, viaNew: false });
       continue;
     }
-    const end = firstArgumentEnd(args);
-    const first = text.slice(call.openParen + 1, call.openParen + 1 + (end === -1 ? args.length : end)).trim();
-    const weak = /^(?:name\s*=\s*)?[rRfF]?('''|"""|'|")(md5|sha1)\1$/i.exec(first);
-    if (weak) findings.push({ index: call.index, algorithm: weak[2].toLowerCase(), viaNew: true });
+    let weak = null;
+    for (const [position, { offset, part }] of maskedArguments(args).entries()) {
+      const string = MASKED_STRING_ARGUMENT_RE.exec(part);
+      if (!string || (position > 0 && string.groups.keyword === undefined)) continue;
+      const from = call.openParen + 1 + offset + string[1].length;
+      weak = /^(md5|sha-?1)$/i.exec(text.slice(from, from + string.groups.blank.length));
+      break;
+    }
+    if (weak) findings.push({ index: call.index, algorithm: weak[1].toLowerCase(), viaNew: true });
   }
   return findings;
 }
