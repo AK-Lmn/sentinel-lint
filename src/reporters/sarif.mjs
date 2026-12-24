@@ -32,6 +32,9 @@ const SECURITY_SEVERITY = Object.freeze({
   critical: '9.0',
 });
 
+// SARIF needs a file, also for a finding about the whole repository.
+const REPOSITORY_URI = '.sentinelrc.json';
+
 /**
  * Encode a repository relative path as an artifact URI.
  * Spaces become %20 and backslashes become forward slashes.
@@ -39,7 +42,8 @@ const SECURITY_SEVERITY = Object.freeze({
  * The result is always relative: a drive letter, a leading slash and any
  * parent directory segments are removed, so a malformed or hostile finding
  * cannot publish an absolute host path into a SARIF log that gets attached
- * to a code scanning alert.
+ * to a code scanning alert. It is never empty: a finding about the repository
+ * itself gets the address of the configuration file.
  * @param {string} filePath
  * @returns {string}
  */
@@ -48,11 +52,12 @@ export function artifactUri(filePath) {
     .replace(/\\/g, '/')
     .replace(/^[A-Za-z]:/, '')
     .replace(/^\/+/, '');
-  return normalized
+  const uri = normalized
     .split('/')
     .filter((segment) => segment !== '' && segment !== '.' && segment !== '..')
     .map((segment) => encodeURIComponent(segment))
     .join('/');
+  return uri === '' ? REPOSITORY_URI : uri;
 }
 
 /**
@@ -125,7 +130,7 @@ function messageText(text) {
 function sarifLocation(file, line, column, endLine, endColumn) {
   return {
     physicalLocation: {
-      artifactLocation: { uri: artifactUri(file ?? '.sentinelrc.json') },
+      artifactLocation: { uri: artifactUri(file ?? '.') },
       region: {
         startLine: line,
         startColumn: column,
