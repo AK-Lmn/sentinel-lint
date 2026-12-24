@@ -275,7 +275,8 @@ export const TOKEN_PATTERNS = Object.freeze([
   },
   {
     kind: 'Google API key',
-    regex: /\bAIza[0-9A-Za-z_-]{35}\b/g,
+    // A key may end in a hyphen, where no word boundary follows.
+    regex: /\bAIza[0-9A-Za-z_-]{35}(?:\b|(?![0-9A-Za-z_-]))/g,
   },
   {
     kind: 'npm token',
@@ -288,6 +289,12 @@ export const TOKEN_PATTERNS = Object.freeze([
   {
     kind: 'OpenAI style API key',
     regex: /\bsk-(?!ant-)[A-Za-z0-9]{32,}\b/g,
+  },
+  {
+    // The digit and the capital letter keep class names out. Their distance is
+    // limited so that a long run of prefixes stays fast.
+    kind: 'OpenAI API key',
+    regex: /\bsk-(?:proj|svcacct|admin)-(?=[A-Za-z0-9_-]{0,200}[0-9])(?=[A-Za-z0-9_-]{0,200}[A-Z])[A-Za-z0-9_-]{40,}/g,
   },
   {
     kind: 'Hugging Face token',
