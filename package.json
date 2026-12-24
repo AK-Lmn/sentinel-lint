@@ -61,7 +61,11 @@
     "prompt-injection",
     "ai-security",
     "docker",
-    "container-security"
+    "container-security",
+    "kubernetes",
+    "terraform",
+    "gitlab-ci",
+    "secret-scanning"
   ],
   "dependencies": {},
   "devDependencies": {

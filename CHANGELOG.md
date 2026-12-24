@@ -8,6 +8,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 - Added `k8s/seccomp-profile-unconfined`, which reports a pod or container that turns seccomp filtering off. Contributed by [@AK-Lmn](https://github.com/AK-Lmn) in [#91](https://github.com/draarivpatel-ui/sentinel-lint/pull/91).
 - Added `gitlab/mutable-image-tag`, which reports a GitLab CI job image without a tag or on `latest`. Contributed by [@Valoux-sec](https://github.com/Valoux-sec) in [#57](https://github.com/draarivpatel-ui/sentinel-lint/pull/57).
+- `repo/hardcoded-token` and `mcp/plaintext-secret` now recognize Neon API keys (`napi_`) and the database passwords that Neon generates (`npg_`), also inside a connection string.
 
 ## [0.6.0] - 2026-12-24
 

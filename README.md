@@ -8,9 +8,11 @@
 <p align="center">
   <a href="https://github.com/draarivpatel-ui/sentinel-lint/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/draarivpatel-ui/sentinel-lint/ci.yml?branch=main&label=tests" alt="Test status"></a>
   <a href="https://www.npmjs.com/package/sentinel-lint"><img src="https://img.shields.io/npm/v/sentinel-lint?color=2f6bff" alt="npm version"></a>
+  <a href="https://www.npmjs.com/package/sentinel-lint"><img src="https://img.shields.io/npm/dm/sentinel-lint?color=2f6bff" alt="npm downloads per month"></a>
   <a href="https://github.com/marketplace/actions/sentinel-lint"><img src="https://img.shields.io/badge/GitHub_Marketplace-sentinel--lint-2f6bff?logo=githubactions&logoColor=white" alt="GitHub Marketplace"></a>
   <a href="https://securityscorecards.dev/viewer/?uri=github.com/draarivpatel-ui/sentinel-lint"><img src="https://api.securityscorecards.dev/projects/github.com/draarivpatel-ui/sentinel-lint/badge" alt="OpenSSF Scorecard"></a>
   <a href="LICENSE"><img src="https://img.shields.io/npm/l/sentinel-lint?color=2f6bff" alt="MIT license"></a>
+  <a href="https://github.com/draarivpatel-ui/sentinel-lint/graphs/contributors"><img src="https://img.shields.io/github/contributors/draarivpatel-ui/sentinel-lint?color=2f6bff" alt="Number of contributors"></a>
 </p>
 
 <p align="center">
@@ -23,8 +25,10 @@
 </p>
 
 sentinel-lint finds the security mistakes that hide in configuration: GitHub
-Actions workflows, MCP manifests, AI agent instruction files, Dockerfiles and
-Compose files. It tells you what is wrong, where it is and how to fix it.
+Actions and GitLab CI pipelines, MCP manifests, AI agent instruction files,
+Dockerfiles, Compose files, Kubernetes manifests, Helm charts and Terraform. It
+also finds committed credentials, such as cloud keys and database passwords. It
+tells you what is wrong, where it is and how to fix it.
 
 It ships **62 security rules**, runs offline and has no runtime dependencies.
 
@@ -206,6 +210,10 @@ New rules are the best first contribution. Pick an
 [open starter issue](https://github.com/draarivpatel-ui/sentinel-lint/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22),
 then follow the four steps in [CONTRIBUTING.md](CONTRIBUTING.md). Questions and
 ideas are welcome in [Discussions](https://github.com/draarivpatel-ui/sentinel-lint/discussions).
+
+Most of the newest rules come from the community. Thank you to
+[everyone who has contributed](https://github.com/draarivpatel-ui/sentinel-lint/graphs/contributors).
+The [changelog](CHANGELOG.md) names the author of each contributed rule.
 
 Please report security problems privately through [SECURITY.md](SECURITY.md).
 
