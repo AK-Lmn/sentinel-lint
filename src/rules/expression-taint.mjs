@@ -686,6 +686,96 @@ function collectFunctionBodyWords(tokens) {
   return marked;
 }
 
+const TEST_BINARY_OPERATORS = new Set(['==', '!=', '=~', '=', '-eq', '-ne', '-lt', '-le', '-gt', '-ge', '<', '>']);
+const TEST_CONTROL_KEYWORDS = new Set(['then', 'do', 'else', 'elif', 'if', 'while', 'until', '!', 'time', '{']);
+const TEST_REGION_SEPARATORS = new Set(['newline', ';', ';;', '&', '&&', '||', '|', '(', ')']);
+
+function operatorAsWord(token) {
+  const word = {
+    type: 'word',
+    start: token.start,
+    end: token.end,
+    parts: [makeLiteral(token.operator, token.start, token.end)],
+    hadQuote: false,
+    hadEscape: false,
+    testRegion: true,
+  };
+  word.text = token.operator;
+  return word;
+}
+
+/**
+ * Join `[[ ... ]]` test expressions into single commands. The plain lexer
+ * reads `[[` as a command word and `&&` or `||` inside the test as command
+ * separators, which moves later operands into command position. One forward
+ * pass: inside a region every operator becomes a plain word, because test
+ * syntax has no shell separators. An unclosed region simply runs to the end
+ * of the script, which is no worse than reading it as separate commands.
+ */
+function markTestRegions(tokens) {
+  const out = [];
+  let atCommandPosition = true;
+  let inTest = false;
+  for (const token of tokens) {
+    if (inTest) {
+      if (token.type === 'word' && unquotedStaticWordText(token) === ']]') {
+        token.testRegion = true;
+        out.push(token);
+        inTest = false;
+        atCommandPosition = true;
+        continue;
+      }
+      if (token.type === 'operator') {
+        if (token.operator === 'newline') continue;
+        out.push(operatorAsWord(token));
+        continue;
+      }
+      token.testRegion = true;
+      out.push(token);
+      continue;
+    }
+    if (token.type === 'operator') {
+      if (TEST_REGION_SEPARATORS.has(token.operator)) atCommandPosition = true;
+      out.push(token);
+      continue;
+    }
+    if (atCommandPosition && unquotedStaticWordText(token) === '[[') {
+      inTest = true;
+      token.testRegion = true;
+      out.push(token);
+      atCommandPosition = false;
+      continue;
+    }
+    if (atCommandPosition && TEST_CONTROL_KEYWORDS.has(staticWordText(token) ?? '')) {
+      atCommandPosition = true;
+    } else if (assignmentInfo(token) === null) {
+      atCommandPosition = false;
+    }
+    out.push(token);
+  }
+  return out;
+}
+
+/**
+ * Operand roles inside one `[[ ... ]]` command, by word index. The word after
+ * a binary operator is the right side, where an unquoted expansion becomes a
+ * pattern, a regex or an arithmetic operand. The word after unary `-v` is read
+ * as a variable name, and array subscripts in it are evaluated even quoted.
+ */
+function testCommandRoles(words) {
+  const roles = new Map();
+  for (let index = 0; index < words.length; index += 1) {
+    const text = staticWordText(words[index]);
+    if (text === null) continue;
+    if (TEST_BINARY_OPERATORS.has(text) || text === '-v') {
+      if (index + 1 < words.length && !roles.has(index + 1)) {
+        roles.set(index + 1, text === '-v' ? 'v-operand' : 'rhs');
+      }
+    }
+  }
+  return roles;
+}
+
 function splitSimpleCommands(tokens) {
   const commands = [];
   let current = [];
@@ -1366,6 +1456,14 @@ function analyzeTokens(tokens, state, events, context) {
     const wordIndexes = new Map(words.map((word, index) => [word, index]));
     const classification = command.classification ?? classifyCommand(words);
     const resolved = commandResolution(words, classification);
+    const isDoubleBracketTest = words.some((word) => word.testRegion === true && unquotedStaticWordText(word) === '[[');
+    const testRoles = isDoubleBracketTest ? testCommandRoles(words) : null;
+    const bracketVOperands = new Set();
+    if (!isDoubleBracketTest && (resolved.baseName === '[' || resolved.baseName === 'test')) {
+      for (let index = 0; index < words.length; index += 1) {
+        if (staticWordText(words[index]) === '-v' && index + 1 < words.length) bracketVOperands.add(index + 1);
+      }
+    }
     const canClearTaint = context.taintClearingEnabled !== false && command.executionCertain !== false && classification.identityCertain === true;
     const preCommandState = new PreCommandState(state);
     const keep = (name) => preCommandState.keep(name);
@@ -1434,6 +1532,17 @@ function analyzeTokens(tokens, state, events, context) {
         if (part.kind !== 'var') continue;
         const provenance = preCommandState.get(part.name);
         if (provenance === undefined || assignmentContext) continue;
+        if (testRoles !== null) {
+          const role = testRoles.get(wordIndex);
+          if (role === 'v-operand' || (role === 'rhs' && part.quoted === 'unquoted')) {
+            addEvent(events, part, provenance, 'test-expansion', null);
+          }
+          continue;
+        }
+        if (bracketVOperands.has(wordIndex)) {
+          addEvent(events, part, provenance, 'test-expansion', null);
+          continue;
+        }
         const dangerousEval = candidates.find((candidate) => (
           wordIndex > candidate.effectiveIndex &&
           (candidate.commandName === 'eval' || candidate.commandName === 'source' || candidate.commandName === '.')
@@ -1489,7 +1598,7 @@ function analyzeShellText(text, initialState, events, options) {
     operatorStart: heredoc.operatorStart + baseOffset,
   }));
   const masked = maskHeredocBodies(text, heredocs);
-  const tokens = lexShell(masked, baseOffset, depth, diagnostics, lexBudget);
+  const tokens = markTestRegions(lexShell(masked, baseOffset, depth, diagnostics, lexBudget));
   analyzeTokens(tokens, initialState, events, {
     depth,
     diagnostics,
