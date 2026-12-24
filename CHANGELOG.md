@@ -4,7 +4,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
-## [0.5.1] - 2026-12-23
+## [0.5.1] - 2026-12-24
 
 A security release. Update if you use sentinel-lint to block pull requests.
 
@@ -47,13 +47,16 @@ A security release. Update if you use sentinel-lint to block pull requests.
 - Added `k8s/privileged-container`, which reports privileged containers in Kubernetes manifests and Helm charts. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#44](https://github.com/draarivpatel-ui/sentinel-lint/pull/44).
 - Added `k8s/host-network-enabled`, which reports a pod spec that shares the network, PID or IPC namespace of its node. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#48](https://github.com/draarivpatel-ui/sentinel-lint/pull/48).
 - Added `circleci/mutable-orb`, which reports a CircleCI orb on `volatile`, a major-only version or no version. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#49](https://github.com/draarivpatel-ui/sentinel-lint/pull/49).
+- Added `container/secret-in-layer`, which reports a secret that stays in an image layer, an `ENV` value or a build argument. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#51](https://github.com/draarivpatel-ui/sentinel-lint/pull/51).
+- Added `k8s/allow-privilege-escalation`, which reports `allowPrivilegeEscalation: true` in the security context of a container. Contributed by [@atirupati7](https://github.com/atirupati7) in [#54](https://github.com/draarivpatel-ui/sentinel-lint/pull/54).
+- Added `k8s/run-as-root-user`, which reports `runAsUser: 0` and `runAsNonRoot: false`. Contributed by [@atirupati7](https://github.com/atirupati7) in [#56](https://github.com/draarivpatel-ui/sentinel-lint/pull/56).
 - Added `--write-baseline` and `--baseline`, and a `baseline` input for the GitHub Action, so that only new findings fail a scan. A baseline inside the scanned folder can be edited by the pull request being checked, so changes to it need review. A baseline never makes an incomplete scan pass. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#47](https://github.com/draarivpatel-ui/sentinel-lint/pull/47).
-- Thank you @thecodeworm for all of these. The pack now has 40 rules.
+- Thank you @thecodeworm and @atirupati7 for all of these. The pack now has 43 rules.
 - `getMembers` returns every entry of a repeated JSON key.
 
 ### Upgrade impact
 
-- Expect new findings where an unsafe setting was written in one of the forms above, and from the five new rules.
+- Expect new findings where an unsafe setting was written in one of the forms above, and from the eight new rules.
 - A scan that could not check everything now exits with 4 instead of 0. These are all the causes:
   - more than `maxFiles` files, or more than a million files and folders in total
   - a workflow, action, Dockerfile, Compose, Kubernetes or Helm, CircleCI, agent, MCP, `package.json` or `.npmrc` file above `maxFileSize`. Any YAML file below `.github`, `k8s/`, `manifests/`, `deploy/` or `charts/` counts. A large generated file, such as a CRD bundle, is the most likely case
@@ -61,6 +64,7 @@ A security release. Update if you use sentinel-lint to block pull requests.
   - a file or folder that cannot be read, or folders more than 32 levels deep
   - a rule or plugin that fails, or a file that is too large or too deeply nested for a rule
   - a file with more findings of one rule than the rule lists: 50 for tokens and hidden characters, 100 for some other rules
+  - a workflow script with text from outside in which a quote or a command substitution never closes
   - a file that goes over a work limit, for example one that repeats a large block through YAML aliases or holds many quotes or lists that never close
 
   Raise the limit or exclude the path. `--fail-on off` and `fail-on: none` still never fail after a scan.

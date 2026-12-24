@@ -270,3 +270,23 @@ test('container/secret-in-layer stays fast on hostile input', async (t) => {
   }
   assert.ok(Date.now() - started < 20_000);
 });
+
+test('container/secret-in-layer reports an argument once, however many secrets a line stores', async (t) => {
+  const names = Array.from({ length: 150 }, (_, index) => `A${index}_TOKEN`);
+  const args = names.map((name) => `ARG ${name}`);
+  const count = async (line) => byRule(await scanTree(t, { Dockerfile: ['FROM a', ...args, line].join('\n') }), 'container/secret-in-layer').length;
+  assert.equal(await count(`ENV ${names.map((name) => `X_${name}=$${name}`).join(' ')}`), 1);
+  assert.equal(await count(`RUN ${names.map((name) => `echo $${name} > /${name}`).join(' && ')}`), 1);
+});
+
+test('container/secret-in-layer reads a long global argument the same in every stage', async (t) => {
+  // Paths are no secrets, however often a stage declares the argument again.
+  const text = [`ARG A_TOKEN=/${'a/'.repeat(100_000)}`, ...Array.from({ length: 30 }, () => 'FROM a\nARG A_TOKEN')].join('\n');
+  assert.deepEqual(byRule(await scanTree(t, { Dockerfile: text }), 'container/secret-in-layer'), []);
+});
+
+test('container/secret-in-layer reports a placeholder in ARG and not in ENV', async (t) => {
+  const count = async (line) => byRule(await scanTree(t, { Dockerfile: `FROM a\n${line}\n` }), 'container/secret-in-layer').length;
+  assert.equal(await count('ARG API_TOKEN=changeme'), 1);
+  for (const line of ['ENV API_TOKEN=changeme', 'ARG API_TOKEN=/run/token', 'ARG API_TOKEN=https://a.example/x', 'ARG API_TOKEN=true']) assert.equal(await count(line), 0, line);
+});

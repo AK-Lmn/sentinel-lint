@@ -42,10 +42,14 @@ function namesSecret(name) {
   return !DESCRIBES_A_SECRET_RE.test(name) && isSecretishName(name.replace(NOT_A_SECRET_RE, ''));
 }
 
+/** True for a path, a URL or a flag. */
+function isPlainSetting(value) {
+  return looksLikePathOrEndpoint(value) || /^(?:true|false|yes|no|on|off|0|1)$/i.test(value.trim());
+}
+
 /** False for values that cannot be a credential, such as a flag or a path. */
 function mayBeSecretValue(name, value) {
-  if (isPlaceholderSecret(value) || looksLikePathOrEndpoint(value)) return false;
-  if (/^(?:true|false|yes|no|on|off|0|1)$/i.test(value.trim())) return false;
+  if (isPlaceholderSecret(value) || isPlainSetting(value)) return false;
   return !/^\d+$/.test(value.trim()) || /pass|secret/i.test(name);
 }
 
@@ -451,6 +455,12 @@ function readStages(instructions) {
   return { stages, named, globals };
 }
 
+/** An argument without a usable default gets its value from the build command. */
+function argumentIsSecret(name, value) {
+  if (value === null || (isPlaceholderSecret(value) && !isPlainSetting(value))) return namesSecret(name);
+  return (namesSecret(name) && mayBeSecretValue(name, value)) || findTokenMatches(value).length > 0;
+}
+
 const REMEDY = 'Use RUN --mount=type=secret instead.';
 
 function findLayerSecrets(ctx) {
@@ -459,6 +469,12 @@ function findLayerSecrets(ctx) {
   const findings = [];
   const publishedArguments = new Set();
   let work = 0;
+  // Every stage can declare the same global argument again, so each is read once.
+  const globalSecrets = new Map();
+  const globalIsSecret = (name, value) => {
+    if (!globalSecrets.has(name)) globalSecrets.set(name, argumentIsSecret(name, value));
+    return globalSecrets.get(name);
+  };
   const spend = (amount) => {
     work += amount;
     return work <= MAX_WORK;
@@ -477,8 +493,9 @@ function findLayerSecrets(ctx) {
     stage.workdir = base?.workdir ?? '/';
     const { variables, files } = stage;
 
-    const report = (instruction, message, sources, related) => {
-      for (const source of sources) source.reported = true;
+    // Every secret of the finding is reported, also those past the limit of a union.
+    const report = (instruction, message, found, related) => {
+      for (const sources of new Set(found)) for (const source of sources) source.reported = true;
       findings.push({
         line: instruction.line,
         column: instruction.column,
@@ -497,13 +514,7 @@ function findLayerSecrets(ctx) {
           if (known !== undefined && (known.env || known.sources.size > 0)) continue;
           const value = ownValue ?? globals.get(name) ?? null;
           let sources = secretsOf(refs);
-          // Every stage can declare the same global argument again.
-          const readable = value !== null && (ownValue !== null || spend(value.length));
-          const secret =
-            !readable || isPlaceholderSecret(value)
-              ? namesSecret(name)
-              : (namesSecret(name) && mayBeSecretValue(name, value)) || findTokenMatches(value).length > 0;
-          if (sources.size === 0 && secret) {
+          if (sources.size === 0 && (ownValue === null ? globalIsSecret(name, value) : argumentIsSecret(name, value))) {
             const source = { name, instruction, reported: false };
             sources = new Set([source]);
             if (stage.published) publishedArguments.add(source);
@@ -529,7 +540,7 @@ function findLayerSecrets(ctx) {
         report(
           instruction,
           `ENV stores the secret "${safeEvidenceLabel(found.name)}"${origin} in the image, where anyone who can pull it can read it. ${REMEDY}`,
-          union(resolved.map((entry) => entry.sources)),
+          resolved.map((entry) => entry.sources),
         );
       },
       WORKDIR(instruction) {
@@ -559,7 +570,7 @@ function findLayerSecrets(ctx) {
         report(
           instruction,
           `RUN writes the secret "${label(sources)}" to ${safeEvidenceLabel(path)} and leaves it in this image layer, even if a later instruction deletes it. ${REMEDY}`,
-          union([...left.values()]),
+          left.values(),
         );
       },
       COPY(instruction) {
@@ -601,7 +612,7 @@ function findLayerSecrets(ctx) {
         report(
           instruction,
           `COPY --from brings ${safeEvidenceLabel(path)} into the image, and a build stage wrote the secret "${label(file.sources)}" to it. Delete the file in the build stage first or copy only what the image needs.`,
-          file.sources,
+          [file.sources],
           [
             {
               file: ctx.path,

@@ -454,8 +454,9 @@ RUN --mount=type=secret,id=npmrc,target=/root/.npmrc npm ci
 
 A variable counts as a secret by its name, such as `NPM_TOKEN` or `DB_PASSWORD`,
 or by a value in a known token format. Names that only describe a secret, such
-as `TOKEN_FILE` or `AUTH_URL`, do not count. Placeholder values, paths, URLs and
-flags such as `true` are not reported in `ENV`.
+as `TOKEN_FILE` or `AUTH_URL`, do not count. Paths, URLs and flags such as `true`
+are not reported. A placeholder value is not reported in `ENV`, but it is in
+`ARG`, because the build command replaces it with the real secret.
 
 The rule reads common shell shapes and does not run the build. It does not read
 heredocs, and it does not follow files moved with `cp` or `mv`, secrets copied
@@ -581,9 +582,9 @@ spec:
 
 A missing value or `allowPrivilegeEscalation: false` stays clean. Quoted strings,
 comments, block scalar text and keys outside container security contexts are
-ignored. Literal block YAML and one line flow collections are supported; Helm
-expressions, aliases, multiline flow collections and whole-document flow
-mappings are not resolved. The rule reports at most 100 findings per file.
+ignored. The value can be written in any YAML form: block, flow, JSON, an alias
+or a `<<` merge key. Helm templates are not rendered, so a templated value is not
+reported. The rule reports at most 100 findings per file.
 
 ## k8s/run-as-root-user
 
@@ -612,9 +613,8 @@ users, report absent settings, or calculate the effective user of each
 container. Quoted strings, comments, embedded scripts and unrelated mappings
 are ignored. Findings point to the setting key and are capped at 100 per file.
 
-Like the existing Kubernetes adapter, this reads literal YAML without rendering
-Helm templates or resolving aliases, multiline flow collections or whole-document
-flow mappings.
+Like the other Kubernetes rules, this reads any YAML form, including flow, JSON,
+aliases and `<<` merge keys, and does not render Helm templates.
 
 ## circleci/mutable-orb
 
