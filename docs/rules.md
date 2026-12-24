@@ -543,6 +543,37 @@ ignored. Literal block YAML and one line flow collections are supported; Helm
 expressions, aliases, multiline flow collections and whole-document flow
 mappings are not resolved. The rule reports at most 100 findings per file.
 
+## k8s/run-as-root-user
+
+- Severity: error
+- CWE: CWE-250
+
+Flags explicit `runAsUser: 0` and `runAsNonRoot: false` in pod and
+container `securityContext` mappings for Pod, Deployment, DaemonSet,
+StatefulSet, Job and CronJob manifests. Regular, init and ephemeral containers
+are included. Scans YAML under `k8s/`, `manifests/`, `deploy/` and `charts/`.
+
+Set `runAsNonRoot: true` and choose a nonzero `runAsUser`, for example:
+
+```yaml
+kind: Pod
+spec:
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+```
+
+Pod settings are defaults inherited by containers; container settings can
+override them. This rule reports explicit unsafe settings at either scope,
+including a pod default overridden by a container. It does not infer image
+users, report absent settings, or calculate the effective user of each
+container. Quoted strings, comments, embedded scripts and unrelated mappings
+are ignored. Findings point to the setting key and are capped at 100 per file.
+
+Like the existing Kubernetes adapter, this reads literal YAML without rendering
+Helm templates or resolving aliases, multiline flow collections or whole-document
+flow mappings.
+
 ## circleci/mutable-orb
 
 - Severity: warning
