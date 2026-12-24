@@ -92,13 +92,21 @@ of the YAML around it, including `env.NAME` with an untrusted value.
 Tracks only one bounded dataflow shape: an untrusted GitHub expression assigned
 in a step `env:` mapping and then used in the same step's POSIX-like `run:`
 script. Safe double-quoted `"$NAME"` data uses are accepted. Unquoted expansion,
-command-position use, `eval`, `source` and shell `-c` consumers are reported,
-including simple copies such as `COPY="$TAINTED"`.
+command-position use, `eval`, `source`, `trap` and shell `-c` consumers are
+reported, including simple copies such as `COPY="$TAINTED"`, `COPY+=`,
+`printf -v`, `${COPY:=...}` and `set --`. So is a command that prints the text
+for a shell to run, as in `echo "$NAME" | bash`, `eval "$(echo "$NAME")"` and
+`bash <(echo "$NAME")`. Text quoted with `printf %q` or `@sh` of `jq` is
+accepted there.
+
+In `(( ))`, `$(( ))` and `let`, bash also reads a bare `NAME` and runs a command
+in a subscript of its value. That is reported, unless a program made the value
+or `[[ $NAME =~ ^[0-9]+$ ]]` or a similar test found it to be a number.
 
 The rule is deliberately deterministic and intra-step. It does not model job or
 workflow env propagation, step or job outputs, matrix, artifact or cache
 handoff, composite input propagation, PowerShell or cmd parsing, the full shell
-grammar or control flow, command output, or cross-step file dataflow. Direct
+grammar or control flow, the arguments of functions, or cross-step file dataflow. Direct
 untrusted `${{ ... }}` interpolation in `run:` remains owned by
 `actions/script-injection` and is not double-counted here. If a here-document
 ending is shell dependent, the scan is marked incomplete instead of choosing one
