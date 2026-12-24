@@ -13,7 +13,7 @@ import { formatReport, toSarif } from '../src/reporters/index.mjs';
 import { artifactUri } from '../src/reporters/sarif.mjs';
 import { escapeJsonLog, singleLine } from '../src/text.mjs';
 import { VERSION } from '../src/version.mjs';
-import { writeTarget } from '../src/write-target.mjs';
+import { isSameFile, writeTarget, writeWithoutLinks } from '../src/write-target.mjs';
 
 export class ActionInputError extends Error {
   constructor(message) {
@@ -212,6 +212,15 @@ async function resolveOutputPath(candidate, workspace) {
   return target;
 }
 
+/** The scan takes time, so the path is checked again for links that were made meanwhile. */
+async function writeReport(file, text) {
+  const unchanged = (await writeTarget(file)) === file;
+  if (unchanged) await fs.mkdir(path.dirname(file), { recursive: true });
+  if (!unchanged || !(await writeWithoutLinks(file, text))) {
+    throw new ActionInputError('sarif-file was replaced by a link during the scan');
+  }
+}
+
 async function resolvePathInput(rawValue, cwd, workspace, label) {
   const resolved = path.resolve(cwd, rawValue);
   const real = await existingRealPath(resolved, label);
@@ -250,7 +259,7 @@ export async function parseActionInputs(env, cwd = process.cwd()) {
   const sarifFile = await resolveOutputPath(path.resolve(cwd, sarifFileInput), workspace);
   const baselinePath =
     baselineInput === '' ? null : await resolvePathInput(baselineInput, cwd, workspace, 'baseline');
-  if (baselinePath !== null && formatInput === 'sarif' && baselinePath === sarifFile) {
+  if (baselinePath !== null && formatInput === 'sarif' && (await isSameFile(baselinePath, sarifFile))) {
     throw new ActionInputError('sarif-file and baseline must be different files');
   }
   const extra = parseExtraArgs(argsInput);
@@ -452,8 +461,7 @@ export async function runGitHubAction(env = process.env, io = {}) {
           });
 
     if (inputs.format === 'sarif') {
-      await fs.mkdir(path.dirname(inputs.sarifFile), { recursive: true });
-      await fs.writeFile(inputs.sarifFile, report, 'utf8');
+      await writeReport(inputs.sarifFile, report);
       sarifOutput = inputs.sarifFile;
       write(stdout, `${summarize(result)}\nsentinel-lint: wrote SARIF report to ${inputs.sarifFile}\n`);
     } else {

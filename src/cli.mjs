@@ -23,7 +23,7 @@ import { loadBuiltinRules, RULE_COUNT } from './rules/index.mjs';
 import { meetsThreshold, SEVERITIES } from './rule-api.mjs';
 import { singleLine } from './text.mjs';
 import { VERSION } from './version.mjs';
-import { writeTarget } from './write-target.mjs';
+import { isSameFile, writeTarget, writeWithoutLinks } from './write-target.mjs';
 
 export const EXIT_CODES = Object.freeze({ ok: 0, findings: 1, usage: 2, internal: 3, incomplete: 4 });
 
@@ -273,26 +273,32 @@ function summarize(result) {
   })`;
 }
 
-/** Whether two paths name one file, also through a link. Either may not exist yet. */
-async function isSameFile(left, right) {
-  if (right === null) return false;
-  return left === right || (await writeTarget(left)) === (await writeTarget(right));
-}
-
 /**
  * The scanned folder can hold links that somebody else made. One of them must
  * not send a report or a baseline to a file outside of that folder.
+ * @returns {Promise<string | null>} Where the write ends up, or null for a file outside of all folders.
  */
 async function assertWritesInside(file, name, folders) {
-  if (file === null) return;
+  if (file === null) return null;
   const target = await writeTarget(file);
+  let guarded = false;
   for (const folder of folders) {
     const real = await writeTarget(folder);
     const inside = (root, item) => !/^\.\.(?:[\\/]|$)/.test(path.relative(root, item)) && !path.isAbsolute(path.relative(root, item));
-    if (inside(folder, file) && (target === null || real === null || !inside(real, target))) {
+    if (!inside(folder, file)) continue;
+    guarded = true;
+    if (target === null || real === null || !inside(real, target)) {
       throw new UsageError(`${name} goes through a link that leaves ${folder}. Give the path of the real file instead`);
     }
   }
+  return guarded ? target : null;
+}
+
+/** Write a file. In the given folders, no link is followed that was not checked just before. */
+async function writeInside(file, name, folders, text) {
+  const target = await assertWritesInside(file, name, folders);
+  if (target === null) await fs.writeFile(file, text, 'utf8');
+  else if (!(await writeWithoutLinks(target, text))) throw new UsageError(`${name} was replaced by a link while it was written`);
 }
 
 /**
@@ -367,12 +373,14 @@ async function commandScan(options, io) {
   const baselinePath = resolvePath(options.baseline);
   const writeBaselinePath = resolvePath(options.writeBaseline);
   const reportPath = options.output === '-' ? null : resolvePath(options.output);
-  if (reportPath !== null && (await isSameFile(reportPath, baselinePath ?? writeBaselinePath))) {
+  const baselineFile = baselinePath ?? writeBaselinePath;
+  if (reportPath !== null && baselineFile !== null && (await isSameFile(reportPath, baselineFile))) {
     throw new UsageError('--output and the baseline must be different files');
   }
   const scanFolder = stat.isDirectory() ? target : path.dirname(target);
-  await assertWritesInside(writeBaselinePath, options.writeBaseline, [scanFolder, io.cwd]);
-  await assertWritesInside(reportPath, options.output, [scanFolder, io.cwd]);
+  const guardedFolders = [scanFolder, io.cwd];
+  await assertWritesInside(writeBaselinePath, options.writeBaseline, guardedFolders);
+  await assertWritesInside(reportPath, options.output, guardedFolders);
   // Read the baseline before scanning so that a broken one fails fast.
   const baseline = baselinePath === null ? null : await loadBaseline(baselinePath, options.baseline);
 
@@ -393,7 +401,7 @@ async function commandScan(options, io) {
       write(io.stdout, report);
     } else {
       const outputPath = path.resolve(io.cwd, options.output);
-      await fs.writeFile(outputPath, report, 'utf8');
+      await writeInside(outputPath, options.output, guardedFolders, report);
       if (!options.quiet) {
         write(io.stderr, `sentinel-lint: wrote ${format} report to ${path.relative(io.cwd, outputPath) || outputPath}\n`);
       }
@@ -412,8 +420,9 @@ async function commandScan(options, io) {
   const threshold = config.failOn ?? DEFAULT_CONFIG.failOn;
   if (writeBaselinePath !== null) {
     try {
-      await fs.writeFile(writeBaselinePath, formatBaseline(result.findings), 'utf8');
+      await writeInside(writeBaselinePath, options.writeBaseline, guardedFolders, formatBaseline(result.findings));
     } catch (error) {
+      if (error instanceof UsageError) throw error;
       throw new BaselineError(`could not write baseline file ${options.writeBaseline}: ${error.code ?? error.message}`);
     }
     if (!options.quiet) {
@@ -514,7 +523,7 @@ async function commandInit(options, io) {
     }
   }
 
-  await fs.writeFile(configPath, `${JSON.stringify(STARTER_CONFIG, null, 2)}\n`, 'utf8');
+  await writeInside(configPath, CONFIG_FILE, [target], `${JSON.stringify(STARTER_CONFIG, null, 2)}\n`);
   write(io.stdout, `sentinel-lint: wrote ${path.relative(io.cwd, configPath) || configPath}\n`);
   return EXIT_CODES.ok;
 }

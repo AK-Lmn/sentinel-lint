@@ -5,12 +5,13 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, readFile, stat, symlink, writeFile } from 'node:fs/promises';
+import { link as fsLink, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { runGitHubAction } from '../bin/github-action.mjs';
 import { applyBaseline, formatBaseline } from '../src/baseline.mjs';
 import { EXIT_CODES, run } from '../src/cli.mjs';
 import { scan } from '../src/engine.mjs';
+import { writeTarget, writeWithoutLinks } from '../src/write-target.mjs';
 import { captureStream, makeTree } from './helpers.mjs';
 
 const TREE = { 'SECURITY.md': '# Security\n', 'src/app.js': 'eval(input);\n' };
@@ -251,4 +252,60 @@ test('links that stay in the repository still work for reports', async (t) => {
   await stat(path.join(root, 'sub/deeper/a.sarif'));
   // A baseline must not overwrite the report, also when a link names one of them.
   assert.equal((await cli(root, '--output', 'new.json', '--write-baseline', 'report.json')).code, EXIT_CODES.usage);
+});
+
+test('two spellings of one file are the same file for a report and a baseline', async (t) => {
+  const root = await known(t, { ...TREE, 'summary.md': '' });
+  const before = await readFile(path.join(root, 'baseline.json'), 'utf8');
+  const ignoresCase = await stat(path.join(root, 'BASELINE.json')).then(() => true, () => false);
+  if (ignoresCase) {
+    assert.equal((await cli(root, '--baseline', 'baseline.json', '--output', 'BASELINE.json')).code, EXIT_CODES.usage);
+    assert.equal((await action(root, { FORMAT: 'sarif', BASELINE: 'baseline.json', SARIF_FILE: 'BASELINE.json' })).code, EXIT_CODES.usage);
+  }
+  await fsLink(path.join(root, 'baseline.json'), path.join(root, 'second.json'));
+  assert.equal((await cli(root, '--baseline', 'baseline.json', '--output', 'second.json')).code, EXIT_CODES.usage);
+  assert.equal((await cli(root, '--write-baseline', 'new.json', '--output', 'NEW.json')).code, EXIT_CODES.usage);
+  assert.equal(await readFile(path.join(root, 'baseline.json'), 'utf8'), before);
+});
+
+test('init does not write through a link that leaves the folder', async (t) => {
+  const base = await makeTree(t, { 'repo/a.txt': 'a\n', 'victim.txt': 'keep\n' });
+  const root = path.join(base, 'repo');
+  const init = (...args) => run(['init', '.', ...args], { stdout: captureStream(), stderr: captureStream(), cwd: root });
+  if (!(await link(t, '../new.json', path.join(root, '.sentinelrc.json')))) return;
+  assert.equal(await init(), EXIT_CODES.usage);
+  await assert.rejects(stat(path.join(base, 'new.json')));
+  await rm(path.join(root, '.sentinelrc.json'));
+  await link(t, '../victim.txt', path.join(root, '.sentinelrc.json'));
+  assert.equal(await init('--force'), EXIT_CODES.usage);
+  assert.equal(await readFile(path.join(base, 'victim.txt'), 'utf8'), 'keep\n');
+});
+
+test('a link that appears during the scan is not followed', async (t) => {
+  const base = await makeTree(t, { 'repo/SECURITY.md': '# Security\n', 'repo/summary.md': '', 'victim.txt': 'keep\n' });
+  const root = path.join(base, 'repo');
+  if (!(await link(t, 'a', path.join(root, 'probe')))) return;
+  // The rule stands for another process that writes into the folder.
+  await writeFile(path.join(base, 'plugin.mjs'), `
+import { symlinkSync } from 'node:fs';
+import { defineRule } from ${JSON.stringify(new URL('../src/index.mjs', import.meta.url).href)};
+export default defineRule({
+  id: 'plugin/link', title: 'a', category: 'plugin', severity: 'info', cwe: 'CWE-1', docsUrl: 'https://example.com', rationale: 'a', fix: 'a', scope: 'repo',
+  check() { symlinkSync('../victim.txt', process.env.SENTINEL_TEST_LINK); return []; },
+});
+`);
+  t.after(() => delete process.env.SENTINEL_TEST_LINK);
+  for (const option of ['--output', '--write-baseline']) {
+    process.env.SENTINEL_TEST_LINK = path.join(root, `${option}.json`);
+    const result = await cli(root, `${option}=${option}.json`, '--plugin', '../plugin.mjs');
+    assert.equal(result.code, EXIT_CODES.usage, result.stderr);
+    assert.match(result.stderr, /goes through a link/);
+  }
+  assert.equal(await readFile(path.join(base, 'victim.txt'), 'utf8'), 'keep\n');
+  // The same one step later, between the last check and the write.
+  assert.equal(await writeWithoutLinks(path.join(root, '--output.json'), 'text'), false);
+  assert.equal(await readFile(path.join(base, 'victim.txt'), 'utf8'), 'keep\n');
+  await write(root, 'long.txt', 'a much longer text');
+  assert.equal(await writeWithoutLinks(await writeTarget(path.join(root, 'long.txt')), 'text'), true);
+  assert.equal(await readFile(path.join(root, 'long.txt'), 'utf8'), 'text');
 });
