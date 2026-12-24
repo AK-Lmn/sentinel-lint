@@ -375,7 +375,8 @@ test('git applies the printed diff and gets the same file', async (t) => {
   for (const text of [HEAD + steps, (HEAD + steps).replaceAll('\n', '\r\n')]) {
     const root = await makeTree(t, repo(text));
     const { files } = planFixes(await scan({ root }));
-    const git = spawnSync('git', ['apply', '--unidiff-zero', '--whitespace=nowarn', '-'], { cwd: root, input: formatFixDiff(files) });
+    // Git for Windows changes line endings unless told not to.
+    const git = spawnSync('git', ['-c', 'core.autocrlf=false', 'apply', '--unidiff-zero', '--whitespace=nowarn', '-'], { cwd: root, input: formatFixDiff(files) });
     assert.equal(git.status, 0, String(git.stderr));
     assert.equal(await readFile(path.join(root, FILE), 'utf8'), files[0].after);
   }
