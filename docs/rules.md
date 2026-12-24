@@ -319,6 +319,12 @@ sensitive references are `$GITHUB_TOKEN`, another token or key variable,
 
 An authorization header used for an ordinary API request is not treated as
 exfiltration because the credential is not being uploaded as data to a collector.
+This holds for the header option of `curl` or `wget` itself with one variable in
+it, such as `"Authorization: Bearer $TOKEN"`. A file, a command or a second
+variable in the header is reported. So are `GITHUB_TOKEN`, `GH_TOKEN`,
+`NPM_TOKEN` and `AWS_SECRET_ACCESS_KEY` in an upload to a host that is written
+out and does not belong to GitHub, npm or AWS. For a GitHub Enterprise Server,
+suppress the finding with a reason or keep its address in a variable.
 Protective warnings that tell the reader never to run the command are ignored.
 
 ## container/missing-non-root-user

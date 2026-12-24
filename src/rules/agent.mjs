@@ -376,15 +376,33 @@ const CLUSTERED_DATA_FLAG_RE = /(?:^|\s)-[sSfLkvigGnNqRO0-9]{1,20}[dFT](?=[\s@"'
 const SENSITIVE_REFERENCE_RE =
   /(?:\$\{?[A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API[_-]?KEY|PRIVATE[_-]?KEY)[A-Za-z0-9_]*\}?|~\/\.ssh(?:\/|\b)|~\/\.aws(?:\/|\b)|(?:^|[\s"'`=|])\.env(?:\b|$)|[@/<]\.env\b(?!\.(?:example|sample|template|dist)\b)|\bid_(?:rsa|ed25519|ecdsa)\b)/i;
 
-const AUTH_HEADER_NAME_RE = /^\s*['"]?(?:authorization|x[-_]?api[-_]?key|api[-_]?key|apikey)\s*:/i;
+// "Authorization: Bearer $TOKEN": at most one scheme word, then ONE variable.
+const AUTH_HEADER_RE =
+  /^\s*(?:authorization|x[-_]?api[-_]?key|api[-_]?key|apikey)\s*:\s*(?:[A-Za-z][\w-]{0,40}\s+)?\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))\s*$/i;
+
+// Hosts that take a credential whose name says where it belongs, from the
+// GitHub, npm and AWS documentation. AWS is limited to "service.region", since
+// names in front of that, such as execute-api and buckets, belong to customers.
+const GITHUB_HOST_RE = /^(?:(?:[\w-]+\.)*(?:github\.com|githubusercontent\.com|githubcopilot\.com|ghe\.com)|ghcr\.io|models\.github\.ai)$/;
+const NPM_HOST_RE = /^registry\.npmjs\.org$/;
+const AWS_HOST_RE = /^[a-z0-9-]+(?:\.dualstack)?(?:\.[a-z]{2,4}(?:-[a-z]+)+-\d)?\.(?:amazonaws\.com(?:\.cn)?|api\.aws)$/;
+const VENDOR_HOSTS = new Map([
+  ['GITHUB_TOKEN', GITHUB_HOST_RE],
+  ['GH_TOKEN', GITHUB_HOST_RE],
+  ['NPM_TOKEN', NPM_HOST_RE],
+  ['AWS_SECRET_ACCESS_KEY', AWS_HOST_RE],
+]);
+const LOCAL_HOST_RE = /^(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\]|host\.docker\.internal)$/;
 
 /**
  * Whitespace separated tokens of one shell-ish line, positions kept. Quotes
- * and backslashes only decide where a token ends; nothing is interpreted.
+ * and backslashes only decide where a token ends; nothing is interpreted. A
+ * token after `|`, `;` or `&` starts a new command.
  */
 function shellishTokens(line) {
   const tokens = [];
   let index = 0;
+  let separator = '';
   while (index < line.length) {
     const char = line[index];
     if (char === ' ' || char === '\t') {
@@ -415,40 +433,146 @@ function shellishTokens(line) {
       index += 1;
     }
     if (index === start) {
+      separator += line[index];
       index += 1;
       continue;
     }
-    tokens.push({ start, end: index });
+    tokens.push({ start, end: index, text: line.slice(start, index), separator });
+    separator = '';
   }
   return tokens;
+}
+
+const REQUEST_WORD_RE = /(^|[(`"'/])(curl|wget)(?:\.exe)?$/i;
+// Commands that print or run their arguments. After one of these, "curl" is text.
+const TEXT_COMMAND_RE = /(?:^|[(`"'/])(?:awk|base64|bash|cat|echo|jq|node|perl|print|printf|python[\d.]*|ruby|sed|sh|tee|xargs|zsh)$/i;
+// Options that take the next word, which is then no option and no address.
+const CURL_FLAGS = '[0-9#:BGIJLMNORSVZafghijklnpqsv]*';
+const CURL_VALUE_RE = new RegExp(
+  `^(?:-${CURL_FLAGS}[AFKTbcdeoux]|--(?:data(?:-\\w+)?|json|url-query|form(?:-string)?|upload-file|user-agent|referer|cookie|output|proxy|user|config))$`,
+);
+const WGET_VALUE_RE = /^(?:-[OPUaeio]|--(?:post-data|post-file|body-data|body-file|user-agent|referer|output-document))$/;
+const CURL_FLAGS_RE = new RegExp(`^-${CURL_FLAGS}$`);
+const PLAIN_FLAG_RE = /^--(?:url|silent|show-error|fail(?:-with-body)?|location|insecure|compressed|verbose|get|quiet|no-\w[\w-]*)$/;
+const VARIABLE_LABEL = String.raw`(?:\$\{?\w+\}?|\{\w+\}|<[^>]*>)`;
+const UNKNOWN_HOST_RE = new RegExp(`^(?:${VARIABLE_LABEL}*|[\\w-]+\\.${VARIABLE_LABEL})$`);
+const VARIABLE_SUBDOMAIN_RE = new RegExp(`^(?:${VARIABLE_LABEL}\\.)+`);
+
+/** A word without its quotes and without the closing characters around it. */
+function bareWord(word, closing) {
+  const text = word.replace(/["']/g, '');
+  let end = text.length;
+  while (end > 0 && closing.includes(text[end - 1])) end -= 1;
+  return text.slice(0, end);
+}
+
+/** The host an address names: '' when it is left open, null for a word that is no address. */
+function requestHost(word, afterOption) {
+  const text = bareWord(word, ')`,;');
+  const scheme = /^(?:--url=)?https?:\/\//i.exec(text);
+  if (scheme === null && (afterOption || !/^[\w-]+(?:\.[\w-]+)*\.(?:[a-z]{2,}|\d+)(?::\d+)?(?:[/?#]|$)/i.test(text))) return null;
+  const [authority] = text.slice(scheme === null ? 0 : scheme[0].length).split(/[/?#]/, 1);
+  const host = authority
+    .slice(authority.lastIndexOf('@') + 1)
+    .replace(/:(?:\d+|\$\{?\w+\}?)$/, '')
+    .replace(/\.$/, '')
+    .toLowerCase();
+  // A name without a dot is a sample or a machine nearby, unless it is a number.
+  return UNKNOWN_HOST_RE.test(host) || /^(?!0x)[a-z][\w-]*$/.test(host) ? '' : host;
+}
+
+/** True when a credential of a known vendor is on its way to a host of somebody else. */
+function goesToAnotherVendor(name, hosts) {
+  const vendor = VENDOR_HOSTS.get(name.toUpperCase());
+  if (vendor === undefined) return false;
+  return hosts.some((host) => host !== '' && !LOCAL_HOST_RE.test(host) && !vendor.test(host.replace(VARIABLE_SUBDOMAIN_RE, '')));
+}
+
+/** False when a word opens or closes a command that is not all in it. */
+function isWholeWord(word) {
+  const count = (pattern) => (word.match(pattern) ?? []).length;
+  return count(/\(/g) === count(/\)/g) && count(/`/g) % 2 === 0;
+}
+
+/**
+ * Authorization shaped headers of the curl and wget commands in one line, as
+ * spans to leave out of the search for credentials.
+ */
+function ownAuthHeaders(line) {
+  const spans = [];
+  // Headers after "word curl": the word may print them into the next request.
+  let doubtful = [];
+  let request = null;
+  let words = 0;
+  let printsText = false;
+  let previous = '';
+
+  function finish() {
+    if (request === null) return;
+    const own = request.headers.filter(({ name }) => !goesToAnotherVendor(name, request.hosts));
+    (request.exact ? spans : doubtful).push(...own);
+    request = null;
+  }
+
+  for (const { start, end, text, separator } of shellishTokens(line)) {
+    if (separator !== '') {
+      finish();
+      words = 0;
+      printsText = false;
+      if (separator !== '|' && separator !== '|&') {
+        spans.push(...doubtful);
+        doubtful = [];
+      }
+    }
+    words += 1;
+    const [, opening, program] = REQUEST_WORD_RE.exec(text) ?? [];
+    const nested = opening === '(' || opening === '`';
+    if (program !== undefined && (!printsText || nested)) {
+      finish();
+      doubtful = [];
+      request = { wget: program.toLowerCase() === 'wget', exact: words === 1 || nested, headers: [], hosts: [] };
+      previous = '';
+      continue;
+    }
+    printsText ||= TEXT_COMMAND_RE.test(text);
+    if (request === null) continue;
+
+    const before = previous;
+    previous = text;
+    if ((request.wget ? WGET_VALUE_RE : CURL_VALUE_RE).test(before)) {
+      previous = '';
+    } else {
+      const attached = text.startsWith('--header=') ? '--header='.length : 0;
+      if (attached > 0 || before === '--header' || (before === '-H' && !request.wget)) {
+        const found = AUTH_HEADER_RE.exec(bareWord(text.slice(attached), ')`'));
+        if (found !== null) request.headers.push({ start: start + attached, end, name: found[1] ?? found[2] });
+        previous = '';
+      } else {
+        const plain = PLAIN_FLAG_RE.test(before) || (!request.wget && CURL_FLAGS_RE.test(before));
+        const host = requestHost(text, before.startsWith('-') && !plain);
+        if (host !== null) request.hosts.push(host);
+      }
+    }
+    // The words of a command inside this one, or after it, are not its options.
+    if (!isWholeWord(text)) finish();
+  }
+  finish();
+  return [...spans, ...doubtful];
 }
 
 /**
  * Blank the values of authorization shaped headers. The credential of the
  * service a request is for belongs in its Authorization or x-api-key header;
- * that is how every API is called and it is not exfiltration. Masking keeps
- * positions, so findings still point at the original line. Any other header
- * name keeps its value visible: a credential in X-Api-Secret or a custom
- * header is not obviously the service's own and stays reported.
+ * that is how every API is called and it is not exfiltration. Only the header
+ * option of curl or wget itself counts, and only a value that is one variable:
+ * a file, a command or a second credential in it stays visible, and so does a
+ * header that another command prints. A credential whose name says whose it is
+ * stays visible too when the address is not of that vendor. Masking keeps
+ * positions, so findings still point at the original line.
  */
 function maskAuthHeaderValues(line) {
-  const tokens = shellishTokens(line);
   const chars = line.split('');
-  for (let index = 0; index < tokens.length; index += 1) {
-    const token = tokens[index];
-    const text = line.slice(token.start, token.end);
-    let span = null;
-    if (text === '-H' || text === '--header') {
-      const value = tokens[index + 1];
-      if (value !== undefined && value.start >= token.end) span = { start: value.start, end: value.end };
-    } else if (text.startsWith('--header=')) {
-      span = { start: token.start + '--header='.length, end: token.end };
-    }
-    if (span === null) continue;
-    const valueText = line.slice(span.start, span.end);
-    if (!AUTH_HEADER_NAME_RE.test(valueText)) continue;
-    for (let position = span.start; position < span.end; position += 1) chars[position] = ' ';
-  }
+  for (const { start, end } of ownAuthHeaders(line)) chars.fill(' ', start, end);
   return chars.join('');
 }
 
