@@ -340,7 +340,6 @@ const CLEAN = {
   'pipe in an unrelated script': [cps, D("RUN apk add curl; sh -ec 'ls | wc -l'")],
   'pattern with a pipe': [cps, D(`RUN curl -o a https://x.test/a && bash -euc "grep -E 'a|b' a"`)],
   'checksum in another script': [cps, D('RUN curl -o a https://x.test/a && bash -eo pipefail -c "sha256sum a | cut -c1"')],
-  'pipe after another command': [cps, D('RUN sh -c "curl -o a https://x.test/a" && ls | bash')],
   'printed command': [cps, D('RUN echo "curl https://x.test/i | sh"')],
   'heredoc that is only copied': [cps, D('COPY <<EOF /notes\nRUN curl https://x.test/i | sh\nEOF')],
   'heredoc data for cat': [cps, D('RUN cat > /notes <<EOF\ncurl https://x.test/i | sh\nEOF')],

@@ -87,8 +87,13 @@ function wordAt(text, from) {
   return { start, end, text: text.slice(start, end) };
 }
 
+/** True when the program is a shell, by name or as "$SHELL" and "${SHELL:-sh}". */
+function isShell(name) {
+  return SHELLS.has(name) || /^\$\{?shell\b/.test(name);
+}
+
 function programName(word) {
-  return word.replace(/^["'`\\]+|["'`\\.,:;!?*]+$/g, '').replace(/\\/g, '/').split('/').pop().toLowerCase();
+  return word.replace(/^["'`\\\u201c\u201d\u2018\u2019]+|["'`\\\u201c\u201d\u2018\u2019.,:;!?*]+$/g, '').replace(/\\/g, '/').split('/').pop().toLowerCase();
 }
 
 /**
@@ -143,26 +148,60 @@ function commandFlagEnd(text, from) {
 }
 
 /**
- * The quoted argument that starts at `from`, as the shell receives it, or null
- * when it has no quotes. One that never closes goes on to the end of the text.
+ * The script that follows `-c`, as the shell receives it, or null when no part
+ * of it is quoted. Adjacent pieces make one word, as in 'a '"$B"' c'. Options
+ * that stand between `-c` and the script are skipped. A quote that never closes
+ * goes on to the end of the text.
  */
 function quotedArgument(text, from) {
   let start = from;
-  while (start < text.length && /\s/.test(text[start])) start += 1;
-  const quote = text[start];
-  if (quote !== '"' && quote !== "'") return null;
-  let end = start + 1;
-  while (end < text.length && text[end] !== quote) end += text[end] === '\\' && quote === '"' ? 2 : 1;
-  const raw = text.slice(start + 1, end);
-  return { script: quote === '"' ? raw.replace(/\\(["\\$`])/g, '$1') : raw, end: end + 1, closed: end < text.length };
+  for (let count = 0; count < MAX_WORDS; count += 1) {
+    while (start < text.length && /\s/.test(text[start])) start += 1;
+    const option = wordAt(text, start);
+    if (!/^(?:--|[-+][A-Za-z]+)$/.test(option.text) && !SHELL_OPTIONS.has(option.text)) break;
+    start = option.end;
+  }
+  let script = '';
+  let quoted = false;
+  let closed = true;
+  let end = start;
+  while (end < text.length && !/[\s;&|<>()]/.test(text[end])) {
+    const dollar = text[end] === '$' && (text[end + 1] === "'" || text[end + 1] === '"');
+    const open = dollar ? end + 1 : end;
+    const quote = text[open];
+    if (quote !== '"' && quote !== "'") {
+      if (text[end] === '\\') end += 1;
+      script += text[end] ?? '';
+      end += 1;
+      continue;
+    }
+    const escapes = quote === '"' || dollar;
+    let close = open + 1;
+    while (close < text.length && text[close] !== quote) close += escapes && text[close] === '\\' ? 2 : 1;
+    let piece = text.slice(open + 1, close);
+    if (quote === '"') piece = piece.replace(/\\(["\\$`])/g, '$1');
+    else if (dollar) piece = piece.replace(/\\n/g, '\n').replace(/\\(['\\])/g, '$1');
+    script += piece;
+    quoted = true;
+    closed = close < text.length;
+    end = close + 1;
+  }
+  return quoted ? { script, end, closed } : null;
 }
 
 /** True when the output of the command before `from` goes into a shell. */
 function pipesIntoShell(text, masked, from) {
-  const found = /^[^|;\n]*?\|(?!\|)&?/.exec(masked.slice(from, from + 200));
-  if (found === null || found[0].includes('&&')) return false;
-  const program = programAt(text, masked, from + found[0].length);
-  return program !== null && SHELLS.has(program.name);
+  let cursor = from;
+  // Follow the pipeline: "| sed s/a/b/ | sh" still ends in a shell.
+  for (let count = 0; count < MAX_WORDS; count += 1) {
+    const found = /^[^|;\n]*?\|(?!\|)&?/.exec(masked.slice(cursor, cursor + 200));
+    if (found === null || found[0].includes('&&')) return false;
+    const program = programAt(text, masked, cursor + found[0].length);
+    if (program === null) return false;
+    if (isShell(program.name)) return true;
+    cursor = program.end;
+  }
+  return false;
 }
 
 /**
@@ -198,7 +237,7 @@ export function remoteShellMatches(text, masked, depth = 0) {
     advance(pipe);
     if (download === -1 || download === reported) continue;
     const program = programAt(text, masked, masked[pipe + 1] === '&' ? pipe + 2 : pipe + 1);
-    if (program === null || !SHELLS.has(program.name)) continue;
+    if (program === null || !isShell(program.name)) continue;
     reported = download;
     matches.push({ index: download, kind: 'pipe' });
   }

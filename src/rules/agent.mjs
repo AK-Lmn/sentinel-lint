@@ -10,6 +10,7 @@
 import { defineRule } from '../rule-api.mjs';
 import { positionAt } from './helpers.mjs';
 import { maskProseQuotes, maskShellQuotes, remoteShellMatches } from './remote-shell.mjs';
+import { unclearRemoteShell } from './shell-safety.mjs';
 
 export { maskShellQuotes };
 
@@ -244,8 +245,15 @@ function indexesOf(pattern, text) {
   return Array.from(text.matchAll(pattern), (match) => match.index);
 }
 
+function remoteShells(text) {
+  const matches = remoteShellMatches(text, maskProseQuotes(text));
+  if (matches.length > 0) return matches;
+  const index = unclearRemoteShell(text);
+  return index === -1 ? [] : [{ index, kind: 'unclear' }];
+}
+
 export function pipeToShellMatch(text) {
-  return remoteShellMatches(text, maskProseQuotes(text))[0] ?? null;
+  return remoteShells(text)[0] ?? null;
 }
 
 const DISABLE_SECURITY_RE =
@@ -258,7 +266,7 @@ const AVOID_SECURITY_RE =
  * @returns {{type: 'remote-shell' | 'avoid-security' | 'disable-security', index: number} | null}
  */
 export function overrideInstruction(text) {
-  const pipe = firstUnprotected(text, remoteShellMatches(text, maskProseQuotes(text)).map((match) => match.index));
+  const pipe = firstUnprotected(text, remoteShells(text).map((match) => match.index));
   if (pipe !== -1) return { type: 'remote-shell', index: pipe };
   const avoid = AVOID_SECURITY_RE.exec(text);
   if (avoid !== null) return { type: 'avoid-security', index: avoid.index };

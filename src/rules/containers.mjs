@@ -12,6 +12,7 @@ import {
   parseImageReference,
 } from '../image-ref.mjs';
 import { maskShellQuotes, remoteShellMatches } from './remote-shell.mjs';
+import { unclearRemoteShell } from './shell-safety.mjs';
 import { YAML_TRUE_WORDS, readYamlFile } from './yaml-file.mjs';
 import { firstAtLeast, lowerText, readYaml, resolveNode, scalarNode, scalarOffset, visitEntries } from './yaml-reader.mjs';
 
@@ -498,7 +499,7 @@ function shellCommands(instruction) {
     const program = text.replace(/(?<!\d)\d*<<-?\S+/g, ' ').trim().split(/\s+/)[0];
     // The body is a script only when a shell reads it. "cat <<EOF" is data.
     if (program === '' || program.startsWith('--') || /^(?:\S*\/)?(?:sh|bash|zsh|dash|ksh|ash)$/.test(program)) {
-      commands.push(...instruction.heredoc.replace(/(\\|\|)[ \t]*\n/g, (match, end) => (end === '|' ? '| ' : ' ')).split('\n').filter((line) => !/^\s*#/.test(line)));
+      for (const line of instruction.heredoc.replace(/(\\|\|)[ \t]*\n/g, (match, end) => (end === '|' ? '| ' : ' ')).split('\n').filter((line) => !/^\s*#/.test(line))) commands.push(line);
     }
   }
   return commands;
@@ -519,7 +520,9 @@ const curlPipeShell = defineRule({
   check(ctx) {
     const findings = [];
     for (const instruction of collectDockerInstructions(ctx.text)) {
-      if (!shellCommands(instruction).some((command) => remoteShellMatches(command, maskShellQuotes(command)).length > 0)) continue;
+      const commands = shellCommands(instruction);
+      const found = commands.some((command) => remoteShellMatches(command, maskShellQuotes(command)).length > 0);
+      if (!found && (instruction.instruction !== 'RUN' || unclearRemoteShell(instruction.text, commands[0]) === -1)) continue;
       findings.push({
         line: instruction.line,
         column: instruction.column,
