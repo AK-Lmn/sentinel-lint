@@ -171,10 +171,12 @@ test('repo/dangerous-html-sink still flags literals within larger expressions', 
       '  ?? value;',
       'node.outerHTML = "a" /*',
       '*/ + value;',
+      'node.innerHTML = `a',
+      '` value',
     ].join('\n'),
   });
   const findings = byRule(result, 'repo/dangerous-html-sink');
-  assert.deepEqual(findings.map(({ line }) => line), [1, 2, 4, 5, 7, 9]);
+  assert.deepEqual(findings.map(({ line }) => line), [1, 2, 4, 5, 7, 9, 11]);
 });
 
 test('repo/dangerous-html-sink flags dangerouslySetInnerHTML in JSX', async (t) => {

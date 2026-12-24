@@ -36,6 +36,7 @@ const INPUTS = {
   'filters of a lookup': ['.github/workflows/a.yml', shellStep(`x=$(gh api "$T" --jq '${fill('.a | ')}.id')`)],
   'copies through pipes': ['.github/workflows/a.yml', shellStep(`x=$(echo "$T" ${fill('| cat ')})`)],
   'eval calls': ['a.js', 'eval('.repeat(200_000)],
+  'line breaks in an HTML text': ['a.js', `a.innerHTML = \`${'\n'.repeat(400_000)}x\` y`],
   'downloads with pipes on one line': ['AGENTS.md', 'run curl | '.repeat(90_000)],
   'RUN and downloads on one line': ['Dockerfile', `FROM a\n${'RUN curl '.repeat(110_000)}\n`],
   'placeholder tokens': ['a.txt', fill(`AKIA${'A'.repeat(16)} example `)],

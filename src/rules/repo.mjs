@@ -301,8 +301,8 @@ const dangerousEval = defineRule({
   },
 });
 
-// Match a single string or null at the start of the right-hand side.
-const PLAIN_HTML_VALUE = /\s*(?:"(?:[^"\\\r\n\u2028\u2029]|\\(?:\r\n|[\s\S]))*"|'(?:[^'\\\r\n\u2028\u2029]|\\(?:\r\n|[\s\S]))*'|`(?:[^`\\$]|\\[\s\S]|\$(?!\{))*`|null)\s*/y;
+// Match a single string or null at the start of the right-hand side, and the space behind it.
+const PLAIN_HTML_VALUE = /\s*(?:"(?:[^"\\\r\n\u2028\u2029]|\\(?:\r\n|[\s\S]))*"|'(?:[^'\\\r\n\u2028\u2029]|\\(?:\r\n|[\s\S]))*'|`(?:[^`\\$]|\\[\s\S]|\$(?!\{))*`|null)(\s*)/y;
 const EXPRESSION_CONTINUATION = /(?:[.([`?=!<>+*/%&|^:-]|(?:in|instanceof|as|satisfies)\b)/y;
 
 function isPlainHtmlAssignment(text, start) {
@@ -314,7 +314,7 @@ function isPlainHtmlAssignment(text, start) {
   if (end === text.length || ';,)]}'.includes(text[end])) return true;
   // A line break can terminate the assignment, unless the next token can
   // extend the value, such as a binary operator or property access.
-  if (!/[\r\n\u2028\u2029]\s*$/.test(match[0])) return false;
+  if (!/[\r\n\u2028\u2029]/.test(match[1])) return false;
   EXPRESSION_CONTINUATION.lastIndex = end;
   return !EXPRESSION_CONTINUATION.test(text);
 }
