@@ -861,4 +861,15 @@ spec:
         - {{ .Values.capability }}
 `;
   assert.deepEqual((await capabilityFindings(t, text)).map((f) => f.line), [7]);
+
+test('k8s/host-path-volume reports a path from Helm on the next line', async (t) => {
+  const text = `kind: Pod
+spec:
+  volumes:
+  - name: root
+    hostPath:
+      path:
+        {{/* paths, in order */}}{{ .Values.root }}
+`;
+  assert.deepEqual((await hostPathFindings(t, text, 'charts/app/templates/pod.yaml')).map((f) => f.line), [6]);
 });
