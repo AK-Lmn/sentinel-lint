@@ -854,6 +854,71 @@ templates, including regular, init and ephemeral containers. This setting
 disables system call filtering. Use `RuntimeDefault` or use `Localhost` with
 an approved profile.
 
+## k8s/apparmor-profile-unconfined
+
+- Severity: error
+- CWE: CWE-250
+- Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
+
+Reports `securityContext.appArmorProfile.type: Unconfined` on Pods and workload
+templates (including regular, init and ephemeral containers), as well as the
+legacy pod annotation `container.apparmor.security.beta.kubernetes.io/<name>: unconfined`.
+This setting disables AppArmor mandatory access control restrictions. Use
+`RuntimeDefault` or `Localhost` with an approved profile.
+
+## k8s/host-port-exposed
+
+- Severity: warning
+- CWE: CWE-668
+- Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
+
+Reports a positive `hostPort` in the `ports` of `containers`, `initContainers`
+and `ephemeralContainers`, for the same kinds and lists as
+`k8s/host-network-enabled`. It opens the port on the network interface of the
+node, so clients reach the container without going through a Service, and
+depending on the network plugin also past network policies.
+
+```yaml
+kind: Pod
+spec:
+  containers:
+  - name: app
+    ports:
+    - containerPort: 8080 # clean
+    - containerPort: 9090
+      hostPort: 9090 # finding
+```
+
+`hostPort: 0` means that no port is bound and stays clean. So does a quoted
+number, which Kubernetes rejects, and a value that a Helm template fills in. A
+port with `hostIP: 127.0.0.1` is reported too, because every process on the node
+can still reach it.
+
+## k8s/writable-root-filesystem
+
+- Severity: warning
+- CWE: CWE-732
+- Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
+
+Reports explicit `readOnlyRootFilesystem: false` in the `securityContext` of
+`containers`, `initContainers` and `ephemeralContainers`, for the same kinds and
+lists as `k8s/host-network-enabled`. A compromised process can then change
+binaries or store its own tools in the container. Set the value to `true` and
+mount an `emptyDir` volume for each path the workload writes to.
+
+```yaml
+kind: Pod
+spec:
+  containers:
+  - name: app
+    securityContext:
+      readOnlyRootFilesystem: false # finding, clean when true
+```
+
+A container that leaves the setting out also has a writable root filesystem, but
+is not reported. Neither is a quoted `"false"`, which Kubernetes rejects, or a
+value that a Helm template fills in.
+
 ## k8s/proc-mount-unmasked
 
 - Severity: error
@@ -1278,6 +1343,35 @@ subprocess.run(["echo", user_input])
 Pass the command and its arguments as a list and omit `shell=True` (or set
 `shell=False`).
 
+## repo/python-tempfile-mktemp
+
+- Severity: warning
+- CWE: CWE-377
+- Files: `**/*.py`
+
+Flags Python calls to `tempfile.mktemp`, including under an imported name such
+as `from tempfile import mktemp` or `import tempfile as tf`. A `mktemp(...)`
+that was not imported from `tempfile` is not reported, and neither are
+comments and string literals.
+
+`mktemp` returns a file name without creating the file. Until the program opens
+that name, another local user can create a file or a symbolic link there.
+
+```python
+# finding
+path = tempfile.mktemp()
+with open(path, "w") as handle:
+    handle.write(data)
+
+# safe
+with tempfile.NamedTemporaryFile("w") as handle:
+    handle.write(data)
+fd, path = tempfile.mkstemp()
+```
+
+Use `tempfile.NamedTemporaryFile` or `tempfile.mkstemp`. Both create the file
+when they choose its name.
+
 ## supply-chain/lifecycle-script
 
 Severity: `error` | CWE: CWE-829 | OWASP: A08:2021-Software and Data Integrity Failures | Applies to: `**/package.json`
@@ -1380,6 +1474,40 @@ credentials. Comments, `index-url` alone, empty values and entries outside a
 `[section]` header in `pip.conf` stay clean. Replace `extra-index-url` with a
 single `--index-url` that combines or proxies both indexes, or pin exact
 versions with hashes. Findings are capped at 100 per file.
+
+## terraform/public-bucket-acl
+
+Severity: `critical` | CWE: CWE-732 | Applies to: `**/*.tf`
+
+Flags Terraform S3 bucket ACLs set to `public-read`, `public-read-write` or
+`website`. It also flags `aws_s3_bucket_public_access_block` resources that
+set `block_public_acls = false`, disabling the protection against public ACLs.
+
+```hcl
+# finding: public bucket ACL
+resource "aws_s3_bucket" "example" {
+  acl = "public-read"
+}
+
+# finding: public ACL blocking disabled
+resource "aws_s3_bucket_public_access_block" "example" {
+  bucket = "example"
+  block_public_acls = false
+}
+
+# safe: public ACL blocking enabled
+resource "aws_s3_bucket_public_access_block" "example" {
+  bucket = "example"
+  block_public_acls = true
+}
+```
+
+Remove public ACLs and enable S3 Block Public Access. Keep buckets private and
+grant access only through explicitly authorized policies. The ACL values are
+reported in every block, because modules, objects and S3-compatible storage
+take the same ones. Values that come from a variable or an expression are not
+resolved. Comments and heredoc text are skipped. Findings are capped at 100 per
+file.
 
 ## Adding a rule
 
