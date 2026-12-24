@@ -10,6 +10,7 @@ import {
   findTokenMatches,
   getMcpServers,
   isMcpConfigFile,
+  isObviousNonSecret,
   looksLikePlaceholderLine,
   placeholderContext,
   positionAt,
@@ -470,6 +471,7 @@ function isDotenvPlaceholder(rawValue) {
   if (/^\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)$/.test(value)) {
     return true;
   }
+  if (isObviousNonSecret(value)) return true;
 
   return false;
 }

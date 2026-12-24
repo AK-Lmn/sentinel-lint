@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { byRule, scanTree } from './helpers.mjs';
 
-const TOKEN = `ghp_${'A'.repeat(36)}`;
+const TOKEN = `ghp_u8jzPde0IgxLd6GncfBAepfJBd0Kh8oOOL8d`;
 
 test('repo/hardcoded-token flags a vendor token shape', async (t) => {
   const result = await scanTree(t, { 'src/config.js': `export const key = "${TOKEN}";\n` });
@@ -329,4 +329,33 @@ test('repo/committed-dotenv respects rule-specific file suppression', async (t) 
   });
 
   assert.equal(byRule(result, 'repo/committed-dotenv').length, 0);
+});
+
+test('repo/committed-dotenv ignores values that name themselves placeholders', async (t) => {
+  const result = await scanTree(t, {
+    '.env': [
+      'OPENAI_API_KEY=your-openai-api-key',
+      'TOKEN_ONE=ADD_YOUR_TOKEN_HERE',
+      'TOKEN_TWO=replace-with-your-token',
+      'TOKEN_THREE=ghp_PLACEHOLDER_NOT_A_REAL_TOKEN',
+      'PROJECT=[your-project-id]',
+      'AWS_KEY=AKIAIOSFODNN7EXAMPLE',
+      'AWS_SECRET=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+      'SAMPLE=sk-xxxxxxxxxxxxxxxxxxxx',
+      'LOCAL=http://localhost:8080',
+      'DATABASE_URL=postgres://user@localhost/db',
+      'FEATURE=true',
+    ].join('\n') + '\n',
+  });
+  assert.equal(byRule(result, 'repo/committed-dotenv').length, 0);
+});
+
+test('repo/committed-dotenv still flags localhost URLs with a password and random looking values', async (t) => {
+  for (const value of [
+    'postgres://user:syntheticSecret1@localhost/db',
+    'x7F2k9dLm4pQ8wRtZ1yU5vBn3jKplaceholder',
+  ]) {
+    const result = await scanTree(t, { '.env': `PASSWORD=${value}\n` });
+    assert.equal(byRule(result, 'repo/committed-dotenv').length, 1, value);
+  }
 });
