@@ -270,6 +270,8 @@ export interface IgnoreMap {
   fileAll: boolean;
   fileRules: Set<string>;
   lineMap: Map<number, IgnoreStore>;
+  /** Lines with a marker whose text names no rule id. It suppresses nothing. */
+  unreadLines: number[];
   isFileIgnored(ruleId?: string): boolean;
   isSuppressed(line: number, ruleId: string): boolean;
 }
