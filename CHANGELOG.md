@@ -4,6 +4,10 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+### Added
+
+- Added `k8s/seccomp-profile-unconfined`, which reports a pod or container that turns seccomp filtering off. Contributed by [@AK-Lmn](https://github.com/AK-Lmn) in [#91](https://github.com/draarivpatel-ui/sentinel-lint/pull/91).
+
 ## [0.6.0] - 2026-12-24
 
 ### Added

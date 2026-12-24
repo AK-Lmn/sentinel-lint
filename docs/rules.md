@@ -811,6 +811,17 @@ written in any YAML form: block, flow, JSON, an alias or a `<<` merge key. Helm
 templates are not rendered, so a templated name is not reported. The rule reports at
 most 100 findings per file.
 
+## k8s/seccomp-profile-unconfined
+
+- Severity: error
+- CWE: CWE-250
+- Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
+
+Reports `securityContext.seccompProfile.type: Unconfined` on Pods and workload
+templates, including regular, init and ephemeral containers. This setting
+disables system call filtering. Use `RuntimeDefault` or use `Localhost` with
+an approved profile.
+
 ## k8s/proc-mount-unmasked
 
 - Severity: error

@@ -927,6 +927,53 @@ spec:
   assert.deepEqual((await capabilityFindings(t, text)).map((f) => f.line), [7]);
 });
 
+test('k8s/seccomp-profile-unconfined flags pod and container security contexts', async (t) => {
+  const result = await scanTree(t, {
+    'k8s/workloads.yaml': [
+      'kind: Pod',
+      'spec:',
+      '  securityContext:',
+      '    seccompProfile: &profile {type: Unconfined}',
+      '  containers:',
+      '    - securityContext: {seccompProfile: *profile}',
+      '  initContainers:',
+      '    - securityContext: {seccompProfile: {type: "Unconfined"}}',
+      '  ephemeralContainers:',
+      '    - securityContext: {seccompProfile: {type: Unconfined}}',
+      '---',
+      'kind: CronJob',
+      'spec:',
+      '  jobTemplate:',
+      '    spec:',
+      '      template:',
+      '        spec:',
+      '          securityContext:',
+      '            seccompProfile:',
+      '              type: Unconfined',
+      '',
+    ].join('\n'),
+  });
+  const findings = byRule(result, 'k8s/seccomp-profile-unconfined');
+  assert.deepEqual(findings.map((finding) => finding.line), [4, 8, 10, 20]);
+});
+
+test('k8s/seccomp-profile-unconfined keeps confined, omitted and misplaced profiles clean', async (t) => {
+  const result = await scanTree(t, {
+    'k8s/pod.yaml': [
+      'kind: Pod',
+      'metadata: {seccompProfile: {type: Unconfined}}',
+      'spec:',
+      '  securityContext: {seccompProfile: {type: RuntimeDefault}}',
+      '  containers:',
+      '    - securityContext: {seccompProfile: {type: Localhost, localhostProfile: app.json}}',
+      '    - securityContext: {runAsNonRoot: true}',
+      '    - securityContext: {seccompProfile: {type: unconfined}}',
+      '',
+    ].join('\n'),
+  });
+  assert.deepEqual(byRule(result, 'k8s/seccomp-profile-unconfined'), []);
+});
+
 test('the volume, capability and procMount rules read every kind with a pod template and typed lists', async (t) => {
   const spec = '{volumes: [{hostPath: {path: /}}], containers: [{securityContext: {procMount: Unmasked, capabilities: {add: [ALL]}}}]}';
   for (const text of [
