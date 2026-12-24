@@ -856,6 +856,13 @@ test('actions/expression-dataflow still flags tainted data in arithmetic compari
   }
 });
 
+test('actions/expression-dataflow accepts arithmetic on command output copies', async (t) => {
+  const result = await scanTree(t, {
+    '.github/workflows/a.yml': `on: pull_request\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - env:\n          T: \${{ github.head_ref }}\n        run: |\n          COUNT=$(gh api repos/example --field q="$T" -q .size)\n          if [[ "$COUNT" -gt 0 ]]; then echo big; fi\n`,
+  });
+  assert.equal(byRule(result, 'actions/expression-dataflow').length, 0);
+});
+
 test('actions/expression-dataflow accepts tainted data in string comparisons inside [[ ]]', async (t) => {
   for (const script of [
     'if [[ "${T}" = "main" ]]; then echo ok; fi',

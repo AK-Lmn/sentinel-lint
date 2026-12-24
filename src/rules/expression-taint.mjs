@@ -1659,10 +1659,10 @@ function analyzeTokens(tokens, state, events, context) {
         if (provenance === undefined || assignmentContext) continue;
         if (testRoles !== null) {
           const role = testRoles.get(wordIndex);
-          if (role === 'arith-operand') {
-            // Quoting does not help: the operand is coerced to arithmetic either way.
-            addEvent(events, part, provenance, 'test-expansion', null);
-          } else if (provenance.weak !== true && (role === 'v-operand' || (role === 'rhs' && part.quoted === 'unquoted'))) {
+          // Quoting does not help an arithmetic operand: it is coerced either
+          // way. Weakly tainted copies stay quiet everywhere in a test, since
+          // the output of a fetching command is not attacker text.
+          if (provenance.weak !== true && (role === 'arith-operand' || role === 'v-operand' || (role === 'rhs' && part.quoted === 'unquoted'))) {
             addEvent(events, part, provenance, 'test-expansion', null);
           }
           continue;
