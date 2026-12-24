@@ -412,6 +412,10 @@ Protective warnings that tell the reader never to run the command are ignored.
 - OWASP: A05:2021-Security Misconfiguration
 - Files: `Dockerfile`, `Dockerfile.*` and `*.dockerfile`
 
+`Dockerfile.md` is documentation and is not read, in upper or lower case. A
+source file such as `dockerfile.py` is not read either when its name starts in
+lower case. `Dockerfile.go` is still read as a Dockerfile.
+
 Flags a final image stage with no effective `USER` instruction. A variable such
 as `USER ${APP_USER}` counts as an explicit decision because the scanner cannot
 evaluate build arguments. A final `FROM base` does not inherit `USER` evidence
