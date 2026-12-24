@@ -111,6 +111,38 @@ test('k8s/privileged-container ignores the same words outside a container spec',
 
 const HOST_RULE = 'k8s/host-network-enabled';
 
+test('k8s/share-process-namespace flags a Pod and a CronJob template with boolean true', async (t) => {
+  const result = await scanTree(t, {
+    'k8s/workload.yaml': [
+      'kind: Pod',
+      'spec:',
+      '  shareProcessNamespace: true',
+      '---',
+      'kind: CronJob',
+      'spec:',
+      '  jobTemplate:',
+      '    spec:',
+      '      template:',
+      '        spec:',
+      '          hostPID: &enabled true',
+      '          shareProcessNamespace: *enabled',
+      '',
+    ].join('\n'),
+  });
+  const findings = byRule(result, 'k8s/share-process-namespace');
+  assert.deepEqual(findings.map(({ line, column }) => [line, column]), [[3, 3], [12, 11]]);
+});
+
+test('k8s/share-process-namespace ignores false, omitted, quoted and misplaced settings', async (t) => {
+  const result = await scanTree(t, {
+    'k8s/false.yaml': 'kind: Pod\nspec: { shareProcessNamespace: false }\n',
+    'k8s/omitted.yaml': 'kind: Pod\nspec: { containers: [{ name: app, image: nginx }] }\n',
+    'k8s/quoted.yaml': 'kind: Pod\nspec: { shareProcessNamespace: "true" }\n',
+    'k8s/misplaced.yaml': 'kind: ConfigMap\ndata: { shareProcessNamespace: true }\n',
+  });
+  assert.deepEqual(byRule(result, 'k8s/share-process-namespace'), []);
+});
+
 async function hostPositions(t, text, file = 'k8s/workload.yaml') {
   const result = await scanTree(t, { [file]: text });
   return byRule(result, HOST_RULE).map((finding) => [finding.line, finding.column]);
@@ -873,4 +905,56 @@ spec:
         - {{ .Values.capability }}
 `;
   assert.deepEqual((await capabilityFindings(t, text)).map((f) => f.line), [7]);
+});
+
+test('k8s/proc-mount-unmasked flags containers, initContainers and ephemeralContainers with Unmasked', async (t) => {
+  const text = `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  template:
+    spec:
+      initContainers:
+      - name: init
+        securityContext:
+          procMount: Unmasked
+      ephemeralContainers:
+      - name: debug
+        securityContext:
+          procMount: "unmasked"
+      containers:
+      - name: app
+        securityContext:
+          procMount: Unmasked
+`;
+  const result = await scanTree(t, { 'deploy/web.yaml': text });
+  const found = byRule(result, 'k8s/proc-mount-unmasked');
+  assert.equal(found.length, 3);
+  assert.deepEqual(found.map((f) => f.line), [11, 15, 19]);
+  assert.equal(found[0].severity, 'error');
+  assert.match(found[0].message, /procMount: Unmasked/);
+});
+
+test('k8s/proc-mount-unmasked keeps Default, comments, annotations and non-k8s files clean', async (t) => {
+  const text = `apiVersion: v1
+kind: Pod
+metadata:
+  name: safe
+  annotations:
+    note: "procMount: Unmasked"
+spec:
+  containers:
+  - name: app
+    # procMount: Unmasked
+    securityContext:
+      procMount: Default
+`;
+  const k8sResult = await scanTree(t, { 'k8s/safe.yaml': text });
+  assert.equal(byRule(k8sResult, 'k8s/proc-mount-unmasked').length, 0);
+
+  const nonK8s = await scanTree(t, {
+    'config/pod.yaml': 'kind: Pod\nspec:\n  containers:\n  - name: app\n    securityContext:\n      procMount: Unmasked\n',
+  });
+  assert.equal(byRule(nonK8s, 'k8s/proc-mount-unmasked').length, 0);
 });

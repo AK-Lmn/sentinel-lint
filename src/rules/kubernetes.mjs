@@ -450,6 +450,30 @@ export const hostNetworkEnabledRule = defineRule({
   },
 });
 
+export const shareProcessNamespaceRule = defineRule({
+  id: 'k8s/share-process-namespace',
+  title: 'Kubernetes pod shares its process namespace across containers',
+  category: 'k8s',
+  severity: 'warning',
+  cwe: 'CWE-250',
+  owasp: ['A05:2021-Security Misconfiguration'],
+  docsUrl: `${DOCS}k8sshare-process-namespace`,
+  rationale:
+    "Containers in a shared process namespace can see each other's processes, signal them when permitted and inspect process information exposed under /proc.",
+  fix: 'Remove shareProcessNamespace or set it to false to isolate container processes.',
+  appliesTo: KUBERNETES_GLOBS,
+  check(ctx) {
+    const key = 'shareProcessNamespace';
+    return checkPodSpecs(ctx, [...POD_SPEC_PATHS.keys()], [key], (spec, settings, add) => {
+      for (const setting of settings.find(spec, key)) {
+        if (isTrue(scalarNode(setting.value))) {
+          add(setting, 'This pod spec sets shareProcessNamespace: true. Remove it or set it to false to isolate container processes.');
+        }
+      }
+    });
+  },
+});
+
 export const allowPrivilegeEscalationRule = defineRule({
   id: 'k8s/allow-privilege-escalation',
   title: 'Kubernetes container allows privilege escalation',
@@ -534,7 +558,7 @@ export const hostPathVolumeRule = defineRule({
   },
 });
 
-const DANGEROUS_CAPABILITIES = new Set([
+export const DANGEROUS_CAPABILITIES = new Set([
   'ALL', 'SYS_ADMIN', 'NET_ADMIN', 'SYS_PTRACE', 'SYS_MODULE', 'DAC_OVERRIDE',
 ]);
 
@@ -573,7 +597,37 @@ export const dangerousLinuxCapabilitiesRule = defineRule({
   },
 });
 
+function isUnmaskedProcMount(node) {
+  return node !== null && node.style !== 'empty' && node.value.trim().toLowerCase() === 'unmasked';
+}
+
+export const procMountUnmaskedRule = defineRule({
+  id: 'k8s/proc-mount-unmasked',
+  title: 'Kubernetes container sets procMount to Unmasked',
+  category: 'k8s',
+  severity: 'error',
+  cwe: 'CWE-250',
+  owasp: ['A05:2021-Security Misconfiguration'],
+  docsUrl: `${DOCS}k8sproc-mount-unmasked`,
+  rationale:
+    'procMount: Unmasked disables container runtime defaults that mask sensitive /proc paths and make parts of procfs read-only. A process in the container can read or alter host procfs entries.',
+  fix: 'Set procMount: Default or omit procMount so the container runtime preserves default /proc masking.',
+  appliesTo: KUBERNETES_GLOBS,
+  check(ctx) {
+    return checkPodSpecs(ctx, WORKLOAD_KINDS, [...CONTAINER_KEYS, 'securityContext', 'procMount'], (spec, settings, add) => {
+      for (const context of containerContexts(settings, spec)) {
+        for (const setting of settings.find(context, 'procMount')) {
+          if (isUnmaskedProcMount(scalarNode(setting.value))) {
+            add(setting, 'This container sets procMount: Unmasked, which disables default /proc masking. Set procMount: Default or omit it.');
+          }
+        }
+      }
+    });
+  },
+});
+
 export const kubernetesRules = Object.freeze([
   privilegedContainerRule, hostNetworkEnabledRule, allowPrivilegeEscalationRule, runAsRootUserRule,
-  hostPathVolumeRule, dangerousLinuxCapabilitiesRule,
+  hostPathVolumeRule, dangerousLinuxCapabilitiesRule, procMountUnmaskedRule,
+  shareProcessNamespaceRule,
 ]);
