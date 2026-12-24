@@ -87,7 +87,7 @@ To see findings in the Security tab of your repository, follow the
 | Kubernetes | 6 | Privileged containers, root users, privilege escalation, dangerous capabilities, host namespaces and `hostPath` volumes in manifests and Helm charts |
 | CircleCI | 1 | Orbs on `volatile`, major-only or missing versions |
 | MCP manifests | 8 | Plaintext credentials, unpinned packages, whole-disk file access |
-| Source hygiene | 6 | Committed tokens and `.env` files, `eval`, unsafe HTML, shell injection |
+| Source hygiene | 7 | Committed tokens and `.env` files, `eval`, unsafe HTML, shell injection, disabled TLS verification |
 | Supply chain | 3 | Risky install lifecycle scripts, git/HTTP/`file:`/shorthand dependencies in `package.json`, npm without TLS verification |
 | Attack chains | 1 | Weak CI combined with risky agent or MCP settings in one repository |
 
@@ -140,6 +140,7 @@ To see findings in the Security tab of your repository, follow the
 | [`repo/child-process-injection`](docs/rules.md#repochild-process-injection) | error | `exec` command built from interpolated data |
 | [`repo/missing-security-policy`](docs/rules.md#repomissing-security-policy) | warning | No `SECURITY.md` disclosure policy |
 | [`repo/committed-dotenv`](docs/rules.md#repocommitted-dotenv) | warning | Dotenv file containing non-placeholder values |
+| [`repo/tls-reject-unauthorized-false`](docs/rules.md#repotls-reject-unauthorized-false) | error | `NODE_TLS_REJECT_UNAUTHORIZED = 0` or `rejectUnauthorized: false` |
 | [`supply-chain/lifecycle-script`](docs/rules.md#supply-chainlifecycle-script) | error | Install lifecycle script runs risky command |
 | [`supply-chain/git-url-dependency`](docs/rules.md#supply-chaingit-url-dependency) | warning | Dependency resolved from a git URL, HTTP tarball, `file:` path or GitHub shorthand |
 | [`supply-chain/npmrc-strict-ssl-off`](docs/rules.md#supply-chainnpmrc-strict-ssl-off) | error | `.npmrc` disables TLS verification or sets a registry without HTTPS |
