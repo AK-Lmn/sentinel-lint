@@ -413,8 +413,9 @@ Protective warnings that tell the reader never to run the command are ignored.
 - Files: `Dockerfile`, `Dockerfile.*` and `*.dockerfile`
 
 `Dockerfile.md` is documentation and is not read, in upper or lower case. A
-source file such as `dockerfile.py` is not read either when its name starts in
-lower case. `Dockerfile.go` is still read as a Dockerfile.
+name with a common source code extension, such as `dockerfile.py` or
+`dockerfile.test.ts`, is not read either when it starts in lower case.
+`Dockerfile.go` is still read as a Dockerfile.
 
 Flags a final image stage with no effective `USER` instruction. A variable such
 as `USER ${APP_USER}` counts as an explicit decision because the scanner cannot

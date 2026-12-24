@@ -10,7 +10,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Fixed
 
-- `container/*` rules no longer read source files such as `dockerfile.py` or `dockerfile.test.ts` as Dockerfiles.
+- `container/*` rules no longer read `Dockerfile.md` and lower case names with a common source code extension, such as `dockerfile.py`, as Dockerfiles. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#130](https://github.com/draarivpatel-ui/sentinel-lint/pull/130).
 
 ## [0.8.1] - 2026-12-24
 
