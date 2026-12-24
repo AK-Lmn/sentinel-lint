@@ -604,3 +604,26 @@ test('Kubernetes rules give one yaml-syntax diagnostic for one broken manifest',
   const result = await scanTree(t, { 'k8s/pod.yaml': text });
   assert.equal(result.diagnostics.filter((entry) => entry.code === 'yaml-syntax').length, 1);
 });
+
+test('Kubernetes rules read a line with many Helm actions once', async (t) => {
+  const start = 'kind: Pod\nspec:\n  hostNetwork: true\n  subdomain: ';
+  const text = `${start}${'{{ .a }}b'.repeat(100_000)}\n`;
+  const before = process.memoryUsage().rss;
+  const result = await scanTree(t, { 'charts/a/templates/d.yaml': text });
+  assert.deepEqual(byRule(result, 'k8s/host-network-enabled').map((finding) => finding.line), [3]);
+  assert.ok(process.memoryUsage().rss - before < 1_000_000_000);
+});
+
+test('Kubernetes rules read on after a quote character inside a Helm action', async (t) => {
+  const text = [
+    'kind: Pod',
+    'spec:',
+    `  subdomain: {{ printf "%c" '"' }}`,
+    '  {{- if .a }}{{ .b }}{{ end }}',
+    '  hostNetwork: true',
+    '',
+  ].join('\n');
+  const result = await scanTree(t, { 'charts/a/templates/d.yaml': text });
+  assert.deepEqual(result.diagnostics, []);
+  assert.deepEqual(byRule(result, 'k8s/host-network-enabled').map((finding) => finding.line), [5]);
+});

@@ -37,10 +37,10 @@ function helmActionEnd(text, open) {
       } else {
         index += 1;
       }
-    } else if (quote === '"') {
+    } else if (quote === '"' || quote === "'") {
       if (char === '\\') index += 2;
       else {
-        if (char === '"') quote = null;
+        if (char === quote) quote = null;
         index += 1;
       }
     } else if (quote === '`') {
@@ -49,7 +49,7 @@ function helmActionEnd(text, open) {
     } else if (char === '/' && text[index + 1] === '*') {
       comment = true;
       index += 2;
-    } else if (char === '"' || char === '`') {
+    } else if (char === '"' || char === "'" || char === '`') {
       quote = char;
       index += 1;
     } else if (char === '}' && text[index + 1] === '}') {
@@ -61,9 +61,26 @@ function helmActionEnd(text, open) {
   return -1;
 }
 
-/** True when text before an action is a key whose value the action supplies. */
-function keyAwaitsValue(text) {
-  return /^[ \t]*\S[^:\n]*:[ \t]*$/.test(text);
+const LINE_START = 0;
+const IN_KEY = 1;
+const AFTER_COLON = 2;
+const IN_VALUE = 3;
+
+/**
+ * Follows a line up to an action, to tell whether the action supplies the value
+ * of a key. It takes the next piece only, so a long line is read once.
+ */
+function keyState(state, piece) {
+  for (const char of piece) {
+    if (state === IN_VALUE) break;
+    const blank = char === ' ' || char === '\t';
+    if (state === IN_KEY) {
+      if (char === ':') state = AFTER_COLON;
+    } else if (!blank) {
+      state = state === LINE_START ? IN_KEY : IN_VALUE;
+    }
+  }
+  return state;
 }
 
 /** True when only whitespace or a comment is left. */
@@ -114,18 +131,20 @@ function maskHelmActions(text) {
       });
     }
     if (overlaps.length > 0) {
-      let residue = '';
-      const beforeAction = [];
+      const pieces = [];
+      let state = LINE_START;
       let copied = lineStart;
       for (const overlap of overlaps) {
-        residue += text.slice(copied, overlap.start);
-        beforeAction.push(residue);
+        const piece = text.slice(copied, overlap.start);
+        pieces.push(piece);
+        state = keyState(state, piece);
+        overlap.isValue = state === AFTER_COLON;
         copied = overlap.end;
       }
-      residue += text.slice(copied, contentEnd);
-      const blankLine = blankHelmLine(residue);
-      for (const [index, overlap] of overlaps.entries()) {
-        const replacement = blankLine || keyAwaitsValue(beforeAction[index]) ? ' ' : 'x';
+      pieces.push(text.slice(copied, contentEnd));
+      const blankLine = blankHelmLine(pieces.join(''));
+      for (const overlap of overlaps) {
+        const replacement = blankLine || overlap.isValue ? ' ' : 'x';
         for (let at = overlap.start; at < overlap.end; at += 1) {
           if (chars[at] !== '\n' && chars[at] !== '\r') chars[at] = replacement;
         }
