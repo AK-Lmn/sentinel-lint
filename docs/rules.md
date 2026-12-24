@@ -1028,6 +1028,38 @@ with a documented reason.
 API_KEY=synthetic-secret-123
 ```
 
+## repo/tls-reject-unauthorized-false
+
+- Severity: error
+- CWE: CWE-295
+- Files: `.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.tsx`, `.html`, `.htm`, `.vue`,
+  `.svelte`
+
+Flags `process.env.NODE_TLS_REJECT_UNAUTHORIZED` and
+`process.env['NODE_TLS_REJECT_UNAUTHORIZED']` when assigned `'0'`, `"0"`, `` `0` ``
+or `0`, and flags `rejectUnauthorized: false` as a property of an object
+(including quoted keys and multiline properties). A TypeScript type whose only value
+is `false` looks the same and is reported too; `false | true` is not. Comments and string contents are masked in JavaScript,
+TypeScript, `.vue` and `.svelte` files so documentation and log messages do not
+report findings; in `.html` and `.htm` files, only HTML comments are masked.
+
+Disabling certificate verification accepts expired, self-signed and forged
+certificates, exposing traffic to man-in-the-middle interception.
+
+```js
+// finding
+process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+const agent = { rejectUnauthorized: false };
+
+// safe
+process.env.NODE_TLS_REJECT_UNAUTHORIZED = '1';
+const safeAgent = { rejectUnauthorized: true };
+```
+
+Remove the override so TLS verification stays enabled. For internal or
+self-signed certificates, configure the trusted CA certificate with
+`NODE_EXTRA_CA_CERTS` or the `ca` TLS option instead.
+
 ## supply-chain/lifecycle-script
 
 Severity: `error` | CWE: CWE-829 | OWASP: A08:2021-Software and Data Integrity Failures | Applies to: `**/package.json`
