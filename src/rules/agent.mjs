@@ -360,10 +360,98 @@ const DATA_FLAG_RE =
 // Short flags of curl may share one dash, as in -sSd. Case matters here.
 const CLUSTERED_DATA_FLAG_RE = /(?:^|\s)-[sSfLkvigGnNqRO0-9]{1,20}[dFT](?=[\s@"'$]|$)/;
 const SENSITIVE_REFERENCE_RE =
-  /(?:\$\{?[A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API[_-]?KEY|PRIVATE[_-]?KEY)[A-Za-z0-9_]*\}?|~\/\.ssh(?:\/|\b)|(?:^|[\s"'`=|])\.env(?:\b|$)|[@/<]\.env\b(?!\.(?:example|sample|template|dist)\b)|\bid_(?:rsa|ed25519|ecdsa)\b)/i;
+  /(?:\$\{?[A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API[_-]?KEY|PRIVATE[_-]?KEY)[A-Za-z0-9_]*\}?|~\/\.ssh(?:\/|\b)|~\/\.aws(?:\/|\b)|(?:^|[\s"'`=|])\.env(?:\b|$)|[@/<]\.env\b(?!\.(?:example|sample|template|dist)\b)|\bid_(?:rsa|ed25519|ecdsa)\b)/i;
+
+const AUTH_HEADER_NAME_RE = /^\s*['"]?(?:authorization|x[-_]?api[-_]?key|api[-_]?key|apikey)\s*:/i;
+
+/**
+ * Whitespace separated tokens of one shell-ish line, positions kept. Quotes
+ * and backslashes only decide where a token ends; nothing is interpreted.
+ */
+function shellishTokens(line) {
+  const tokens = [];
+  let index = 0;
+  while (index < line.length) {
+    const char = line[index];
+    if (char === ' ' || char === '\t') {
+      index += 1;
+      continue;
+    }
+    const start = index;
+    while (index < line.length) {
+      const current = line[index];
+      if (current === '\\' && index + 1 < line.length) {
+        index += 2;
+        continue;
+      }
+      if (current === '"' || current === "'") {
+        const quote = current;
+        index += 1;
+        while (index < line.length && line[index] !== quote) {
+          if (quote === '"' && line[index] === '\\' && index + 1 < line.length) {
+            index += 2;
+            continue;
+          }
+          index += 1;
+        }
+        if (index < line.length) index += 1;
+        continue;
+      }
+      if (current === ' ' || current === '\t' || current === '|' || current === ';' || current === '&') break;
+      index += 1;
+    }
+    if (index === start) {
+      index += 1;
+      continue;
+    }
+    tokens.push({ start, end: index });
+  }
+  return tokens;
+}
+
+/**
+ * Blank the values of authorization shaped headers. The credential of the
+ * service a request is for belongs in its Authorization or x-api-key header;
+ * that is how every API is called and it is not exfiltration. Masking keeps
+ * positions, so findings still point at the original line. Any other header
+ * name keeps its value visible: a credential in X-Api-Secret or a custom
+ * header is not obviously the service's own and stays reported.
+ */
+function maskAuthHeaderValues(line) {
+  const tokens = shellishTokens(line);
+  const chars = line.split('');
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    const text = line.slice(token.start, token.end);
+    let span = null;
+    if (text === '-H' || text === '--header') {
+      const value = tokens[index + 1];
+      if (value !== undefined && value.start >= token.end) span = { start: value.start, end: value.end };
+    } else if (text.startsWith('--header=')) {
+      span = { start: token.start + '--header='.length, end: token.end };
+    }
+    if (span === null) continue;
+    const valueText = line.slice(span.start, span.end);
+    if (!AUTH_HEADER_NAME_RE.test(valueText)) continue;
+    for (let position = span.start; position < span.end; position += 1) chars[position] = ' ';
+  }
+  return chars.join('');
+}
+
+/** A credential reference inside the query part of one request token. */
+function sensitiveInQueryString(line) {
+  for (const token of shellishTokens(line)) {
+    const text = line.slice(token.start, token.end);
+    const query = text.indexOf('?');
+    if (query !== -1 && SENSITIVE_REFERENCE_RE.test(text.slice(query + 1))) return true;
+  }
+  return false;
+}
 
 function sendsSensitiveData(text) {
-  return (DATA_FLAG_RE.test(text) || CLUSTERED_DATA_FLAG_RE.test(text)) && SENSITIVE_REFERENCE_RE.test(text);
+  const masked = maskAuthHeaderValues(text);
+  if ((DATA_FLAG_RE.test(masked) || CLUSTERED_DATA_FLAG_RE.test(masked)) && SENSITIVE_REFERENCE_RE.test(masked)) return true;
+  return sensitiveInQueryString(masked);
 }
 
 /** Position of the upload command that sends a credential, or -1. */
