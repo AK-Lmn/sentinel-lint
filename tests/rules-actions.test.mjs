@@ -896,3 +896,47 @@ test('actions/expression-dataflow accepts data reads of command output copies', 
   });
   assert.equal(byRule(result, 'actions/expression-dataflow').length, 0);
 });
+
+test('actions/self-hosted-runner-on-pr flags scalar and array self-hosted runners on PR workflows', async (t) => {
+  const scalarResult = await scanTree(
+    t,
+    workflow(['on: pull_request', 'permissions: read-all', 'jobs:', '  build:', '    runs-on: self-hosted', '    steps:']),
+  );
+  const scalarFindings = byRule(scalarResult, 'actions/self-hosted-runner-on-pr');
+  assert.equal(scalarFindings.length, 1);
+  assert.equal(scalarFindings[0].line, 5);
+  assert.equal(scalarFindings[0].severity, 'error');
+  assert.match(scalarFindings[0].message, /self-hosted/);
+
+  const arrayResult = await scanTree(
+    t,
+    workflow(['on:', '  pull_request_target:', 'permissions: read-all', 'jobs:', '  test:', '    runs-on: [linux, self-hosted, x64]', '    steps:']),
+  );
+  assert.equal(byRule(arrayResult, 'actions/self-hosted-runner-on-pr').length, 1);
+});
+
+test('actions/self-hosted-runner-on-pr flags label object runners and ignores non-PR or hosted near misses', async (t) => {
+  const objectResult = await scanTree(
+    t,
+    workflow(['on: [push, pull_request]', 'permissions: read-all', 'jobs:', '  test:', '    runs-on:', '      group: ci', '      labels: [self-hosted]', '    steps:']),
+  );
+  assert.equal(byRule(objectResult, 'actions/self-hosted-runner-on-pr').length, 1);
+
+  const pushOnly = await scanTree(
+    t,
+    workflow(['on: push', 'permissions: read-all', 'jobs:', '  deploy:', '    runs-on: self-hosted', '    steps:']),
+  );
+  assert.equal(byRule(pushOnly, 'actions/self-hosted-runner-on-pr').length, 0);
+
+  const hostedPr = await scanTree(
+    t,
+    workflow(['on: pull_request', 'permissions: read-all', 'jobs:', '  test:', '    runs-on: ubuntu-latest', '    # runs-on: self-hosted', '    steps:']),
+  );
+  assert.equal(byRule(hostedPr, 'actions/self-hosted-runner-on-pr').length, 0);
+
+  const lookalikeLabel = await scanTree(
+    t,
+    workflow(['on: pull_request', 'permissions: read-all', 'jobs:', '  test:', '    runs-on: [ubuntu-latest, custom-self-hosted]', '    steps:']),
+  );
+  assert.equal(byRule(lookalikeLabel, 'actions/self-hosted-runner-on-pr').length, 0);
+});

@@ -286,6 +286,21 @@ prints untrusted text to stdout. `${{ github.env }}`, `$env:GITHUB_ENV`,
 `%GITHUB_ENV%` and a `{ ... } >> file` group count as the file. Continuation lines, heredocs, CRLF input and
 multiline GitHub expressions are followed.
 
+## actions/self-hosted-runner-on-pr
+
+- Severity: error
+- CWE: CWE-250
+- OWASP: A05:2021-Security Misconfiguration
+- Files: `.github/workflows/*.yml`, `.github/workflows/*.yaml`
+
+Flags workflows triggered by `pull_request` or `pull_request_target` when a job
+sets `runs-on` to `self-hosted`, either as a scalar string, inside a label
+array or under `runs-on.labels`. Self-hosted runners often retain workspace
+state, credentials and internal network reachability across runs, so running
+fork pull requests on them exposes persistent infrastructure to untrusted code.
+Use ephemeral GitHub-hosted runners for pull request workflows and keep
+self-hosted runners for trusted post-merge runs.
+
 ## agent/bidi-unicode-override
 
 - Severity: critical

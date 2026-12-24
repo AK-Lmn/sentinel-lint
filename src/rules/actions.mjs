@@ -1191,6 +1191,106 @@ const unpinnedContainerImage = defineRule({
   },
 });
 
+function hasPullRequestTrigger(model) {
+  const seen = new Set();
+  for (const root of [...model.yaml.documents, ...model.yaml.strays]) {
+    if (root.kind !== 'map') continue;
+    for (const entry of mapEntries(root, 'on')) {
+      const value = resolveNode(entry.value);
+      if (value !== null) {
+        if (seen.has(value)) continue;
+        seen.add(value);
+      }
+      if (value === null || value.kind === 'scalar') {
+        const name = yamlScalarNode(entry.value)?.value.trim().toLowerCase();
+        if (name === 'pull_request' || name === 'pull_request_target') return true;
+      } else if (value.kind === 'seq') {
+        for (const item of value.items) {
+          const name = yamlScalarNode(item)?.value.trim().toLowerCase();
+          if (name === 'pull_request' || name === 'pull_request_target') return true;
+        }
+      } else {
+        for (const trigger of value.entries) {
+          const name = yamlScalarNode(trigger.key)?.value.trim().toLowerCase();
+          if (name === 'pull_request' || name === 'pull_request_target') return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function findSelfHostedRunnerNodes(node) {
+  const hits = [];
+  const visited = new Set();
+  const queue = [node];
+  for (let index = 0; index < queue.length; index += 1) {
+    const raw = queue[index];
+    const value = resolveNode(raw);
+    if (value === null || visited.has(value)) continue;
+    visited.add(value);
+    if (value.kind === 'scalar') {
+      if (value.style !== 'empty' && value.value.trim().toLowerCase() === 'self-hosted') {
+        hits.push(raw?.kind === 'alias' ? raw : value);
+      }
+    } else if (value.kind === 'seq') {
+      for (const item of value.items) queue.push(item);
+    } else if (value.kind === 'map') {
+      for (const entry of mapEntries(value, 'labels')) queue.push(entry.value);
+    }
+  }
+  return hits;
+}
+
+const selfHostedRunnerOnPr = defineRule({
+  id: 'actions/self-hosted-runner-on-pr',
+  title: 'Pull request workflow executes on a self-hosted runner',
+  category: 'actions',
+  severity: 'error',
+  cwe: 'CWE-250',
+  owasp: ['A05:2021-Security Misconfiguration'],
+  docsUrl: DOCS + 'actionsself-hosted-runner-on-pr',
+  rationale:
+    'Self-hosted runners often keep persistent filesystem state, cached credentials and access to private networks. Running pull_request or pull_request_target jobs on them lets untrusted fork pull requests execute arbitrary code in that environment.',
+  fix: 'Use GitHub-hosted ephemeral runners (such as ubuntu-latest) for pull request workflows, or restrict self-hosted runners to trusted post-merge branches and manually approved deployments.',
+  appliesTo: REPOSITORY_WORKFLOW_GLOBS,
+  check(ctx) {
+    const model = readWorkflow(ctx.text);
+    reportWorkflowDiagnostics(ctx, model);
+    if (!hasPullRequestTrigger(model)) return [];
+    const findings = [];
+    const seenJobMaps = new Set();
+    const seenJobs = new Set();
+    const seenOffsets = new Set();
+    for (const root of [...model.yaml.documents, ...model.yaml.strays]) {
+      if (root.kind !== 'map') continue;
+      for (const jobsEntry of mapEntries(root, 'jobs')) {
+        const jobMap = resolveNode(jobsEntry.value);
+        if (jobMap?.kind !== 'map' || seenJobMaps.has(jobMap)) continue;
+        seenJobMaps.add(jobMap);
+        for (const job of jobMap.entries) {
+          const jobName = yamlScalarNode(job.key)?.value ?? '';
+          const body = resolveNode(job.value);
+          if (body?.kind !== 'map' || seenJobs.has(body)) continue;
+          seenJobs.add(body);
+          for (const runsOn of mapEntries(body, 'runs-on')) {
+            for (const hit of findSelfHostedRunnerNodes(runsOn.value)) {
+              const offset = hit.kind === 'scalar' ? scalarOffset(hit, 0) : hit.start;
+              if (seenOffsets.has(offset)) continue;
+              seenOffsets.add(offset);
+              findings.push({
+                ...model.yaml.position(offset),
+                message: `Job "${jobName}" sets runs-on to self-hosted in a pull request workflow. Use an ephemeral GitHub-hosted runner instead of exposing persistent infrastructure to fork code.`,
+              });
+            }
+          }
+        }
+      }
+    }
+    return findings;
+  },
+});
+
 export const actionRules = Object.freeze([
   scriptInjection,
   githubScriptInjection,
@@ -1201,4 +1301,5 @@ export const actionRules = Object.freeze([
   pullRequestTargetCheckout,
   missingPermissions,
   envFileInjection,
+  selfHostedRunnerOnPr,
 ]);
