@@ -93,7 +93,7 @@ To see findings in the Security tab of your repository, follow the
 | GitLab CI | 1 | Job images with no tag or on `latest` |
 | MCP manifests | 8 | Plaintext credentials, unpinned packages, whole-disk file access |
 | Source hygiene | 11 | Committed tokens and `.env` files, `eval`, unsafe HTML, shell injection, disabled TLS verification, Python `shell=True` |
-| Supply chain | 5 | Risky install lifecycle scripts, git/HTTP/`file:`/shorthand dependencies in `package.json`, npm without TLS verification, pip `extra-index-url` |
+| Supply chain | 5 | Risky install lifecycle scripts, git/HTTP/`file:`/shorthand dependencies in `package.json`, npm without TLS verification, pip `extra-index-url` or a plain `http://` index |
 | Terraform | 1 | S3 buckets with a public ACL or without public ACL blocking |
 | Attack chains | 1 | Weak CI combined with risky agent or MCP settings in one repository |
 
