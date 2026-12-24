@@ -55,7 +55,6 @@ const INPUTS = {
   'many slashes before a login': ['.env', `A=your-${fill('://a')}\n`],
   'placeholder words in a row': ['.env', `A=${fill('-not-a-')}\n`],
   'repeated character samples': ['.env', fill(`KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx `)],
-  'many readme headings': ['README.rst', fill(`Security\n========\nA project\n`)],
   'open JSON lists': ['mcp.json', fill('[')],
 };
 

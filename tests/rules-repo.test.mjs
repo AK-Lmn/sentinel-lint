@@ -369,23 +369,20 @@ test('repo/missing-security-policy recognizes README extensions beyond markdown'
   }
 });
 
-test('repo/missing-security-policy is satisfied by disclosure documentation inside the README', async (t) => {
-  for (const [name, text] of [
-    ['README.md', '# demo\n\n## Security\n\nPlease report vulnerabilities privately.\n'],
-    ['README.md', '# demo\n\nTo report a vulnerability, email the maintainers.\n'],
-    ['README.md', '# demo\n\nWe practice responsible disclosure.\n'],
-    ['README.rst', 'Security\n========\n\nContact the team.\n'],
-    ['README.rst', 'demo\n====\n\nReporting a security issue: mail the list.\n'],
-    ['README.txt', 'security policy: report privately\n'],
+test('repo/missing-security-policy still warns when a README speaks of security', async (t) => {
+  for (const text of [
+    '# demo\n\nSets a strict Content Security Policy header.\n',
+    '# demo\n\nThis project has no security policy.\n',
+    '# demo\n\n## Security\n\nPasswords are hashed.\n',
+    '# demo\n\n## Security groups\n\nOpen port 22.\n',
+    '# demo\n\nThis tool reports vulnerabilities in dependencies.\n',
+    '# demo\n\nTo report a vulnerability, email the maintainers.\n',
   ]) {
-    const result = await scanTree(t, { [name]: text, 'package.json': '{}\n' });
-    assert.equal(byRule(result, 'repo/missing-security-policy').length, 0, `${name}: ${text.slice(0, 40)}`);
+    const result = await scanTree(t, { 'README.md': text, 'package.json': '{}\n' });
+    const findings = byRule(result, 'repo/missing-security-policy');
+    assert.equal(findings.length, 1, text);
+    assert.equal(findings[0].file, 'README.md');
   }
-});
-
-test('repo/missing-security-policy still warns for a README without disclosure content', async (t) => {
-  const result = await scanTree(t, { 'README.md': '# demo\n\nA nice project.\n', 'package.json': '{}\n' });
-  assert.equal(byRule(result, 'repo/missing-security-policy').length, 1);
 });
 
 const HEX = '9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c';

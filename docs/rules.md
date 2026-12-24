@@ -767,7 +767,8 @@ execFile('convert', [userPath, 'out.png']);
 
 Reports a repository with no `SECURITY.md` at the root, in `.github/` or in
 `docs/`. The finding points at the README when one exists so editors can jump
-somewhere useful. Without a policy, reporters often publish reproduction steps
+somewhere useful. A security section in the README does not replace the file,
+because GitHub and reporters look for the file. Without a policy, reporters often publish reproduction steps
 in a public issue before a fix exists.
 
 ## repo/committed-dotenv
