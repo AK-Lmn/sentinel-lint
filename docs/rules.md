@@ -281,8 +281,11 @@ These code points are invisible in most editors and can carry a hidden second
 instruction stream.
 
 A zero width joiner inside a recognizable emoji sequence is ignored because
-that use is visible and legitimate. A zero width joiner embedded in ordinary
-instruction text is still reported.
+that use is visible and legitimate. So are the joiners that Arabic and Indic
+spelling needs: a non-joiner between two Arabic letters that would join, and
+either joiner after the virama of an Indic letter. These change the shape of the
+letters on the screen. Any other joiner in instruction text is reported, also
+beside digits and punctuation of these scripts.
 
 ## agent/shell-override-instruction
 

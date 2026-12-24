@@ -74,46 +74,52 @@ function isLikelyEmojiJoin(text, index) {
   return isEmojiish(before) && isEmojiish(after);
 }
 
-/**
- * Scripts whose letters join and whose spelling needs U+200C or U+200D:
- * the Arabic script family, the Indic blocks and Myanmar. Small explicit
- * ranges, no dependency. Letters inside one block dominate these ranges, and
- * the joining marks only ever sit between letters of the same script.
- */
-function isJoiningScriptLetter(codePoint) {
-  return (
-    (codePoint >= 0x0600 && codePoint <= 0x06ff) ||
-    (codePoint >= 0x0750 && codePoint <= 0x077f) ||
-    (codePoint >= 0x08a0 && codePoint <= 0x08ff) ||
-    (codePoint >= 0x0700 && codePoint <= 0x074f) ||
-    (codePoint >= 0x0900 && codePoint <= 0x097f) ||
-    (codePoint >= 0x0980 && codePoint <= 0x09ff) ||
-    (codePoint >= 0x0a00 && codePoint <= 0x0a7f) ||
-    (codePoint >= 0x0a80 && codePoint <= 0x0aff) ||
-    (codePoint >= 0x0b00 && codePoint <= 0x0b7f) ||
-    (codePoint >= 0x0b80 && codePoint <= 0x0bff) ||
-    (codePoint >= 0x0c00 && codePoint <= 0x0c7f) ||
-    (codePoint >= 0x0c80 && codePoint <= 0x0cff) ||
-    (codePoint >= 0x0d00 && codePoint <= 0x0d7f) ||
-    (codePoint >= 0x0d80 && codePoint <= 0x0dff) ||
-    (codePoint >= 0x1000 && codePoint <= 0x109f) ||
-    (codePoint >= 0x1800 && codePoint <= 0x18af) ||
-    (codePoint >= 0xfb50 && codePoint <= 0xfdff) ||
-    (codePoint >= 0xfe70 && codePoint <= 0xfeff)
-  );
+const ARABIC_START = 0x0600;
+const ARABIC_END = 0x06ff;
+// Arabic letters that never join to the next one. A non-joiner after them
+// changes nothing on the screen, so it has no spelling job.
+const ARABIC_RIGHT_JOINING_RE = /[\u0621-\u0625\u0627\u0629\u062f-\u0632\u0648\u0671-\u0677\u0688-\u0699\u06c0\u06c3-\u06cb\u06cd\u06cf\u06d2\u06d3\u06d5\u06ee\u06ef]/;
+const LETTER_RE = /\p{L}/u;
+const LETTER_OR_MARK_RE = /[\p{L}\p{M}]/u;
+const MARK_RE = /\p{M}/u;
+// First code point of the Indic blocks, 128 long each, that write clusters
+// with a virama: Devanagari to Malayalam in block order, and Sinhala.
+const INDIC_START = 0x0900;
+const INDIC_END = 0x0dff;
+const SINHALA_START = 0x0d80;
+// Fixed spellings with a joiner that does not follow a virama: Marathi candra
+// A, and the Bengali and Kannada RA that keeps its full form.
+const JOINER_SPELLINGS = new Set(['\u0905\u200d\u0945', '\u09b0\u200d\u09cd', '\u0cb0\u200d\u0ccd']);
+
+function indicBlock(codePoint) {
+  return codePoint >= INDIC_START && codePoint <= INDIC_END ? codePoint - (codePoint % 0x80) : -1;
 }
 
 /**
- * U+200C and U+200D between two letters of a joining script are orthography,
- * not hidden text: Persian words keep their parts apart with a non-joiner and
- * Indic consonant clusters are shaped with the joiner. At a word edge, or
- * beside Latin letters, digits, punctuation or code, the same characters have
- * no spelling job and stay reportable.
+ * A joiner that spells a word of the Arabic or an Indic script, where it
+ * changes the shape of the letters beside it, and so is not hidden text. In
+ * Arabic writing that is a non-joiner between two letters that would join. In
+ * Indic writing either joiner follows a virama. Both sides have to be letters
+ * of one script, so digits, punctuation and word edges stay reported.
  */
 function isJoiningScriptSpelling(text, index) {
-  const before = codePointBefore(text, index);
-  const after = text.codePointAt(index + 1) ?? -1;
-  return isJoiningScriptLetter(before) && isJoiningScriptLetter(after);
+  if (JOINER_SPELLINGS.has(text.slice(index - 1, index + 2))) return true;
+  const after = text.charCodeAt(index + 1);
+  if (Number.isNaN(after) || !LETTER_OR_MARK_RE.test(text[index + 1])) return false;
+
+  if (after >= ARABIC_START && after <= ARABIC_END) {
+    if (text.charCodeAt(index) !== 0x200c || !LETTER_RE.test(text[index + 1])) return false;
+    let before = index - 1;
+    // Vowel signs sit on the letter. More than a few of them are not writing.
+    while (before > 0 && index - before < 4 && MARK_RE.test(text[before])) before -= 1;
+    const code = text.charCodeAt(before);
+    return code >= ARABIC_START && code <= ARABIC_END && LETTER_RE.test(text[before]) && !ARABIC_RIGHT_JOINING_RE.test(text[before]);
+  }
+
+  const block = indicBlock(after);
+  if (block === -1 || index < 2) return false;
+  const virama = block === SINHALA_START ? 0x0dca : block + 0x4d;
+  return text.charCodeAt(index - 1) === virama && indicBlock(text.charCodeAt(index - 2)) === block && LETTER_OR_MARK_RE.test(text[index - 2]);
 }
 
 function unicodeName(codePoint) {
