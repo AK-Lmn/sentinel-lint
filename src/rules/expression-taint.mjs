@@ -1246,15 +1246,22 @@ function collectWrites(commands, depth = 0) {
       for (const word of operands) {
         const assignment = assignmentInfo(word);
         const text = staticWordText(word) ?? '';
+        // Braces can hold an option as well, as in -{n,g}.
+        const isDynamic = assignment === null && ((text === '' && word.parts.length > 0) || (commandName !== 'trap' && /[{}]/.test(text)));
         // A name that is put together when it runs, or a second name for another one.
-        if ((assignment === null && text === '' && word.parts.length > 0) || (/^(?:declare|local|typeset)$/.test(commandName) && /^[-+][A-Za-z]*n/.test(text))) note(unknown, 1);
+        if (isDynamic || /^[-+][A-Za-z]*n/.test(text)) {
+          note(unknown, 1);
+          // Each later write to the second name changes the first one.
+          if (/^(?:declare|local|typeset)$/.test(commandName)) unknown.installs = true;
+        }
         if (assignment !== null) add(assignment.name);
         if (assignment === null || commandName === 'trap') for (const [name] of text.replace(/^-v/, '').matchAll(/(?<![\w$]|\$\{)[A-Za-z_]\w*/g)) add(name);
       }
     }
   }
   // Under set -x, bash reads the text of PS4 again in front of each command, also what $(( )) in it runs.
-  if (names.has('PS4')) unknown.installs = true;
+  // BASH_ALIASES holds what a command name stands for.
+  if (names.has('PS4') || names.has('BASH_ALIASES')) unknown.installs = true;
   return { names, unknown };
 }
 

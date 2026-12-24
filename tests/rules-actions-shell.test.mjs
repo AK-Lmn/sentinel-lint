@@ -609,6 +609,13 @@ test('actions/expression-dataflow does not trust a digit test when code for late
     `x="$T"\nsource ./lib.sh\n${guard}\nf\n${use}`,
     `PS4='$((T))'\nx="$T"\n${guard}\nset -x\n:\n${use}`,
     `x="$T"\n${guard}\nexport PS4='$((T))'\nset -x\n:\n${use}`,
+    // A second name for the tested one, and an alias.
+    `declare -n r=x\nx="$T"\n${guard}\nr="$T"\n${use}`,
+    `typeset -gn r=x\nx="$T"\n${guard}\nr="$T"\n${use}`,
+    `declare -{n,g} r=x\nx="$T"\n${guard}\nr="$T"\n${use}`,
+    `o=-n\nx="$T"\n${guard}\ndeclare $o r=x\nr="$T"\n${use}`,
+    `f() { local -n r=$1; r="$T"; }\nx="$T"\n${guard}\nf x\n${use}`,
+    `shopt -s expand_aliases\nBASH_ALIASES[w]='x="$T"'\nx="$T"\n${guard}\nw\n${use}`,
     `x="$T"\nc='x="$T"'\n${guard}\nmapfile -t -c 1 -C 'eval "$c";:' lines < f\n${use}`,
   ]);
   await accepts(t, [
