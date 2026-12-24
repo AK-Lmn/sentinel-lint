@@ -822,6 +822,18 @@ templates, including regular, init and ephemeral containers. This setting
 disables system call filtering. Use `RuntimeDefault` or use `Localhost` with
 an approved profile.
 
+## k8s/apparmor-profile-unconfined
+
+- Severity: error
+- CWE: CWE-250
+- Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
+
+Reports `securityContext.appArmorProfile.type: Unconfined` on Pods and workload
+templates (including regular, init and ephemeral containers), as well as the
+legacy pod annotation `container.apparmor.security.beta.kubernetes.io/<name>: unconfined`.
+This setting disables AppArmor mandatory access control restrictions. Use
+`RuntimeDefault` or `Localhost` with an approved profile.
+
 ## k8s/proc-mount-unmasked
 
 - Severity: error
