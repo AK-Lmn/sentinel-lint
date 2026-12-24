@@ -512,6 +512,8 @@ test('the container rules for Kubernetes read typed lists', async (t) => {
     [`kind: CronJobList\nitems: [{spec: {jobTemplate: ${template}}}]\n`, 1],
     [`kind: PodTemplateList\nitems: [{template: {spec: ${spec}}}]\n`, 1],
     [`kind: DeploymentList\nitems: [{kind: Pod, spec: ${spec}}]\n`, 1],
+    [`kind: List\nitems: [{kind: PodList, items: [{spec: ${spec}}]}, {kind: DeploymentList, items: [${template}]}]\n`, 2],
+    [`kind: List\nitems: [{kind: NodeList, items: [{spec: ${spec}}]}]\n`, 0],
     [`kind: PodList\nitems: [${template}]\n`, 0],
     [`kind: List\nitems: [{spec: ${spec}}]\n`, 0],
     [`kind: NodeList\nitems: [{spec: ${spec}}]\n`, 0],
