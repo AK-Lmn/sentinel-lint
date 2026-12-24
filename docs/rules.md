@@ -862,6 +862,31 @@ number, which Kubernetes rejects, and a value that a Helm template fills in. A
 port with `hostIP: 127.0.0.1` is reported too, because every process on the node
 can still reach it.
 
+## k8s/writable-root-filesystem
+
+- Severity: warning
+- CWE: CWE-732
+- Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
+
+Reports explicit `readOnlyRootFilesystem: false` in the `securityContext` of
+`containers`, `initContainers` and `ephemeralContainers`, for the same kinds and
+lists as `k8s/host-network-enabled`. A compromised process can then change
+binaries or store its own tools in the container. Set the value to `true` and
+mount an `emptyDir` volume for each path the workload writes to.
+
+```yaml
+kind: Pod
+spec:
+  containers:
+  - name: app
+    securityContext:
+      readOnlyRootFilesystem: false # finding, clean when true
+```
+
+A container that leaves the setting out also has a writable root filesystem, but
+is not reported. Neither is a quoted `"false"`, which Kubernetes rejects, or a
+value that a Helm template fills in.
+
 ## k8s/proc-mount-unmasked
 
 - Severity: error

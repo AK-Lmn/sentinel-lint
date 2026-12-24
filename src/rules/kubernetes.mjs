@@ -863,9 +863,32 @@ export const hostPortExposedRule = defineRule({
   },
 });
 
+export const writableRootFilesystemRule = defineRule({
+  id: 'k8s/writable-root-filesystem',
+  title: 'Kubernetes container has a writable root filesystem',
+  category: 'k8s',
+  severity: 'warning',
+  cwe: 'CWE-732',
+  owasp: ['A05:2021-Security Misconfiguration'],
+  docsUrl: `${DOCS}k8swritable-root-filesystem`,
+  rationale:
+    'With a writable root filesystem a compromised process can replace binaries, change configuration or store its own tools in the container.',
+  fix: 'Set readOnlyRootFilesystem: true in the container securityContext and mount an emptyDir volume for each path the workload writes to.',
+  appliesTo: KUBERNETES_GLOBS,
+  check(ctx) {
+    return checkPodSpecs(ctx, [...CONTAINER_KEYS, 'securityContext', 'readOnlyRootFilesystem'], (spec, settings, add) => {
+      for (const context of containerContexts(settings, spec)) {
+        for (const setting of settings.find(context, 'readOnlyRootFilesystem')) {
+          if (isFalse(scalarNode(setting.value))) add(setting, 'This container sets readOnlyRootFilesystem: false. Set it to true and mount a volume for the paths the workload writes to.');
+        }
+      }
+    });
+  },
+});
+
 export const kubernetesRules = Object.freeze([
   privilegedContainerRule, hostNetworkEnabledRule, allowPrivilegeEscalationRule, runAsRootUserRule,
   hostPathVolumeRule, dangerousLinuxCapabilitiesRule, procMountUnmaskedRule,
   shareProcessNamespaceRule, automountServiceAccountTokenRule, seccompProfileUnconfinedRule,
-  apparmorProfileUnconfinedRule, hostPortExposedRule,
+  apparmorProfileUnconfinedRule, writableRootFilesystemRule, hostPortExposedRule,
 ]);

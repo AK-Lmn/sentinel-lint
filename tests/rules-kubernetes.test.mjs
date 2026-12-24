@@ -1285,6 +1285,66 @@ test('k8s/apparmor-profile-unconfined reads many annotations in many pods to the
   assert.ok(performance.now() - start < 5000);
 });
 
+const WRITABLE_ROOT_RULE = 'k8s/writable-root-filesystem';
+
+async function writableRootFindings(t, text, file = 'k8s/workload.yaml') {
+  return byRule(await scanTree(t, { [file]: text }), WRITABLE_ROOT_RULE);
+}
+
+test('k8s/writable-root-filesystem flags every container list in every workload', async (t) => {
+  for (const kind of ['Pod', 'Deployment', 'DaemonSet', 'StatefulSet', 'ReplicaSet', 'Job', 'CronJob']) {
+    const keys = kind === 'Pod' ? ['spec'] : kind === 'CronJob'
+      ? ['spec', 'jobTemplate', 'spec', 'template', 'spec'] : ['spec', 'template', 'spec'];
+    for (const container of ['containers', 'initContainers', 'ephemeralContainers']) {
+      const indent = '  '.repeat(keys.length);
+      const lines = [
+        `kind: ${kind}`, ...keys.map((key, index) => `${'  '.repeat(index)}${key}:`),
+        `${indent}${container}:`, `${indent}- name: app`, `${indent}  securityContext:`,
+        `${indent}    readOnlyRootFilesystem: false # temporary`,
+      ];
+      const found = await writableRootFindings(t, `${lines.join('\n')}\n`);
+      assert.deepEqual(found.map((f) => [f.line, f.column]), [[lines.length, indent.length + 5]], `${kind}/${container}`);
+      assert.equal(found[0].severity, 'warning');
+      assert.equal(found[0].cwe, 'CWE-732');
+      assert.match(found[0].message, /readOnlyRootFilesystem: false/);
+    }
+  }
+});
+
+test('k8s/writable-root-filesystem reads flow, Lists, anchors, merge keys and CRLF', async (t) => {
+  const flow = 'items: [{kind: Pod, spec: {containers: [{securityContext: {"readOnlyRootFilesystem": False}}]}}]';
+  assert.deepEqual((await writableRootFindings(t, `kind: List\n${flow}\n`)).map((f) => [f.line, f.column]),
+    [[2, flow.indexOf('"readOnly') + 1]]);
+  const shared = [
+    'kind: Pod', 'spec:', '  containers:', '  - securityContext: &shared', '      readOnlyRootFilesystem: false',
+    '  - securityContext: *shared', '  - securityContext: {<<: *shared, readOnlyRootFilesystem: true}',
+    '  - securityContext: {<<: *shared, runAsNonRoot: true}', '',
+  ];
+  for (const newline of ['\n', '\r\n']) {
+    assert.deepEqual((await writableRootFindings(t, shared.join(newline))).map((f) => f.line), [5]);
+  }
+  const helm = pod(['      securityContext:', '        {{- if .Values.debug }}', '        readOnlyRootFilesystem: false', '        {{- end }}']);
+  assert.equal((await writableRootFindings(t, helm, 'charts/app/templates/pod.yaml')).length, 1);
+});
+
+test('k8s/writable-root-filesystem leaves read-only, unset and unrelated settings clean', async (t) => {
+  for (const value of ['true', '"false"', '!!str false', '{{ .Values.readOnly }}', '']) {
+    assert.deepEqual(await writableRootFindings(t, pod([
+      '      securityContext:', `        readOnlyRootFilesystem: ${value}`, '        # readOnlyRootFilesystem: false',
+    ])), [], value);
+  }
+  assert.deepEqual(await writableRootFindings(t, pod(['      image: app:1.0.0'])), []);
+  // The setting exists only on containers, not on the pod or beside the context.
+  assert.deepEqual(await writableRootFindings(t, pod([
+    '      readOnlyRootFilesystem: false', '      args:', '      - "readOnlyRootFilesystem: false"',
+    '  securityContext:', '    readOnlyRootFilesystem: false',
+  ])), []);
+  const finding = pod(['      securityContext: {readOnlyRootFilesystem: false}']);
+  assert.deepEqual(await writableRootFindings(t, finding.replace('kind: Pod', 'kind: ConfigMap')), []);
+  assert.deepEqual(await writableRootFindings(t, finding, 'config/pod.yaml'), []);
+  assert.equal((await writableRootFindings(t, Array(105).fill(finding).join('---\n'))).length, 100);
+});
+
 const HOST_PORT_RULE = 'k8s/host-port-exposed';
 
 async function hostPortFindings(t, text, file = 'k8s/workload.yaml') {
