@@ -53,13 +53,116 @@ itself to `off` remains the broad opt out.
 | ---- | ------- |
 | 0 | Scan completed, no finding reached the fail threshold |
 | 1 | At least one finding reached the fail threshold |
-| 2 | Usage error, missing path or invalid configuration |
+| 2 | Usage error, missing path, invalid configuration or invalid baseline |
 | 3 | Unexpected internal error |
+| 4 | No finding reached the threshold, but the scan is incomplete |
 
 By default the threshold is `warning`. `--fail-on critical` makes the command
 advisory for errors but blocking for critical findings, and with
-`--fail-on off` findings never fail the command. Usage and internal errors still
-do.
+`--fail-on off` neither findings nor an incomplete scan fail the command. Usage
+and internal errors still do.
+
+## Incomplete scans
+
+A scan is incomplete when a finding could be missing:
+
+- more than `maxFiles` files, more than a million files and folders in total, or
+  folders deeper than 32 levels
+- a file or folder that cannot be read
+- a workflow, action, Dockerfile, Compose file, Kubernetes manifest, CircleCI config, agent
+  instruction file, MCP manifest, `package.json` or `.npmrc` that is larger than `maxFileSize`
+- one of those names as a symbolic link to a file that the scan did not read
+- a rule or plugin that failed, or a file that is too large or too deeply nested for a rule
+- a file with more findings of one rule than the rule lists. That is 50 for tokens and hidden characters and 100 for some other rules
+- a workflow script with text from outside in which a quote or a command substitution never closes, or with a here-document ending that shells read in different ways
+- a file that goes over a work limit, for example one that repeats a large block through YAML aliases or holds many quotes or lists that never close. For workflows there is also a limit on what all files of a scan together repeat through aliases. The container secret rule has its own limit for long paths, copies between stages and more than 1000 writes of secret data or file removals in one `RUN`
+
+The reports name every reason, `summary.complete` is `false` in JSON and
+`executionSuccessful` is `false` in SARIF. To get a complete scan, raise the
+limit or put paths that you do not want to check into `exclude`. Files that
+are excluded, binary files and other large files do not make a scan incomplete.
+
+Security relevant files are read before all others, so `maxFiles` never hides
+them behind ordinary files. Folders such as `node_modules`, `dist`, `build` and
+`vendor` are skipped, except below `.github`, where only `.git` and
+`node_modules` are.
+
+A symbolic link is never followed. When `CLAUDE.md` or another file in the list
+above is a link to a file that the same scan already read, the rules see that
+text under both names. A `.github` or `.github/workflows` that is itself a link to
+a folder is not followed and not reported, so scan the folder it points to.
+
+## Baseline
+
+A baseline records the findings a project already has, so that only new
+findings fail the scan.
+
+```bash
+sentinel-lint scan . --write-baseline sentinel-baseline.json
+sentinel-lint scan . --baseline sentinel-baseline.json
+```
+
+`--write-baseline` records every current finding, whatever its severity, and
+exits 0. After an [incomplete scan](#incomplete-scans) it says that findings can be
+missing from the file and exits 4, unless `--fail-on` is `off`. It cannot be
+combined with `--baseline`. To clean up or extend a
+baseline, write it again. Use the same scan path to write and to read it,
+because file paths in the baseline are relative to the scan root.
+
+With `--baseline`, known findings are still reported and only new findings
+count toward `--fail-on`:
+
+| Format | Known and new findings | Stale entries |
+| ------ | ---------------------- | ------------- |
+| terminal | `[known]` before the message, counts in the summary | The first 100 are listed, only counted with `--quiet` |
+| JSON | `baselineState` of `unchanged` or `new` on each finding | `baseline.stale` |
+| SARIF | `baselineState` of `unchanged` or `new` on each result | `runs[0].properties.baseline.stale` |
+
+A stale entry records more findings than the scan found. Write the baseline
+again after a cleanup: until then, a new finding that matches the entry counts
+as known, up to the recorded number. When `--max-findings` caps the terminal
+report, new findings take the places first. A baseline file that is missing,
+invalid or larger than 50 MB stops the scan with exit code 2.
+
+A baseline never makes an incomplete scan pass. When every finding is known but
+a file could not be checked, the exit code is 4. Entries that were not found in
+such a scan can belong to the part that was not checked, so do not remove them.
+
+`--write-baseline` and `--output` refuse a path inside the scanned folder that is
+a link to a file outside of it.
+
+Known findings stay in the SARIF log, so they can still appear as code scanning
+alerts after an upload.
+
+### What matches
+
+The file holds, for each rule, file and message, a fingerprint and a count. It
+holds no source text or messages. Line numbers are not part of the match, so a
+finding that moves is still known. If a file has more matching findings than
+the count, the extra ones are new. The scanner cannot tell which copy is the
+new one, so the first ones in report order are treated as known.
+
+This also means:
+
+- Replacing a recorded mistake with another one that has the same rule, file
+  and message is not noticed.
+- Some rules report a problem once per file, job or step. Another copy there
+  is not a separate finding, so it is not new.
+- Some rules stop at 100 findings per file. A file with more makes the scan
+  incomplete, because an extra one would not be reported.
+- A renamed file, or a changed message after an upgrade or an edit, makes the
+  finding new and its old entry stale.
+- A fingerprint is an unsalted hash of the rule id, file path and message. If a
+  message quotes a short or guessable value, someone with the baseline could
+  confirm a guess of it.
+
+### Protect the baseline
+
+A baseline inside the scanned folder can be edited by the pull request that is
+being checked, so a pull request can add its own findings to it. Review every
+change to the file, for example by listing it in `CODEOWNERS` with required
+code owner review, or scan with a copy taken from the base branch. See
+[the GitHub Action notes](GITHUB_ACTION.md#baseline).
 
 ## Inline suppression
 

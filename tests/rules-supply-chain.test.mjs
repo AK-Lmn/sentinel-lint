@@ -165,3 +165,143 @@ test('supply-chain/git-url-dependency handles malformed JSON without throwing', 
   const result = await scanTree(t, { 'package.json': '{ "dependencies": \n' });
   assert.equal(byRule(result, 'supply-chain/git-url-dependency').length, 0);
 });
+
+test('supply-chain/npmrc-strict-ssl-off flags disabled verification in any spacing', async (t) => {
+  for (const line of [
+    'strict-ssl=false',
+    'strict-ssl = false',
+    '  strict-ssl\t=\tfalse  ',
+    'strict-ssl="false"',
+    'strict-ssl=false ; internal proxy',
+  ]) {
+    const result = await scanTree(t, { 'apps/web/.npmrc': `save-exact=true\r\n${line}\r\n` });
+    const findings = byRule(result, 'supply-chain/npmrc-strict-ssl-off');
+    assert.equal(findings.length, 1, line);
+    assert.equal(findings[0].severity, 'error');
+    assert.equal(findings[0].cwe, 'CWE-319');
+    assert.equal(findings[0].line, 2);
+    assert.equal(findings[0].column, line.indexOf('strict') + 1);
+    assert.match(findings[0].message, /certificate verification/);
+  }
+});
+
+test('supply-chain/npmrc-strict-ssl-off flags registries without https and hides the URL', async (t) => {
+  const result = await scanTree(t, {
+    '.npmrc': [
+      'registry=http://user:example@registry.example.com/',
+      '@example-org:registry = http://npm.example.com/',
+      '',
+    ].join('\n'),
+  });
+  const findings = byRule(result, 'supply-chain/npmrc-strict-ssl-off');
+  assert.deepEqual(findings.map((finding) => finding.line), [1, 2]);
+  assert.match(findings[1].message, /@example-org:registry/);
+  for (const finding of findings) assert.doesNotMatch(finding.message, /example\.com/);
+});
+
+test('supply-chain/npmrc-strict-ssl-off ignores comments, https and environment references', async (t) => {
+  const result = await scanTree(t, {
+    '.npmrc': [
+      '# strict-ssl=false',
+      '  ; registry=http://registry.example.com/',
+      'strict-ssl=true',
+      'registry=https://registry.example.com/',
+      '@example-org:registry="https://npm.example.com/"',
+      '@other-org:registry=${NPM_REGISTRY}',
+      'noproxy=registry=http',
+      '',
+    ].join('\n'),
+  });
+  assert.equal(byRule(result, 'supply-chain/npmrc-strict-ssl-off').length, 0);
+});
+
+test('supply-chain/pip-extra-index-url flags requirements forms and hides URLs', async (t) => {
+  const result = await scanTree(t, {
+    'requirements.txt': [
+      '--extra-index-url https://user:secret-pass@private.example.com/simple',
+      '--extra-index-url=https://other.example.com/simple',
+      '  --extra-index-url "https://quoted.example.com/simple"',
+      '--extra-index-url \\',
+      '  https://continued.example.com/simple',
+      'requests==2.32.3',
+      '',
+    ].join('\n'),
+  });
+  const findings = byRule(result, 'supply-chain/pip-extra-index-url');
+  assert.deepEqual(findings.map((finding) => [finding.line, finding.column]), [
+    [1, 1],
+    [2, 1],
+    [3, 3],
+    [4, 1],
+  ]);
+  for (const finding of findings) {
+    assert.equal(finding.severity, 'warning');
+    assert.equal(finding.cwe, 'CWE-427');
+    assert.equal(finding.docsUrl, 'docs/rules.md#supply-chainpip-extra-index-url');
+    assert.match(finding.message, /--index-url/);
+    assert.doesNotMatch(finding.message, /example\.com|secret-pass/);
+  }
+});
+
+test('supply-chain/pip-extra-index-url flags pip.conf entries including CRLF, underscore and multiline values', async (t) => {
+  const result = await scanTree(t, {
+    'pip.conf': [
+      '[global]',
+      'extra-index-url = https://user:secret-pass@private.example.com/simple',
+      'extra_index_url: https://alt.example.com/simple',
+      '[install]',
+      '  --extra-index-url = https://prefixed.example.com/simple',
+      '  extra-index-url =',
+      '    https://first.example.com/simple',
+      '    https://second.example.com/simple',
+      '',
+    ].join('\r\n'),
+  });
+  const findings = byRule(result, 'supply-chain/pip-extra-index-url');
+  assert.deepEqual(findings.map((finding) => [finding.line, finding.column]), [
+    [2, 1],
+    [3, 1],
+    [5, 3],
+    [6, 3],
+  ]);
+  for (const finding of findings) {
+    assert.equal(finding.severity, 'warning');
+    assert.equal(finding.cwe, 'CWE-427');
+    assert.doesNotMatch(finding.message, /example\.com|secret-pass/);
+  }
+});
+
+test('supply-chain/pip-extra-index-url handles nested requirements filenames and caps findings', async (t) => {
+  const lines = Array.from({ length: 105 }, () => '--extra-index-url https://private.example.com/simple');
+  const result = await scanTree(t, {
+    'backend/requirements-dev.txt': `${lines.join('\n')}\n`,
+  });
+  assert.equal(byRule(result, 'supply-chain/pip-extra-index-url').length, 100);
+  assert.ok(result.diagnostics.some((entry) => entry.code === 'finding-limit'));
+});
+
+test('supply-chain/pip-extra-index-url ignores index-url, comments, option values and unrelated files', async (t) => {
+  const result = await scanTree(t, {
+    'requirements.txt': [
+      '--index-url https://pypi.example.com/simple',
+      '# --extra-index-url https://private.example.com/simple',
+      'requests==2.32.3 # --extra-index-url https://private.example.com/simple',
+      '--extra-index-url',
+      '--extra-index-url=',
+      '--trusted-host --extra-index-url',
+      '',
+    ].join('\n'),
+    'pip.conf': [
+      'extra-index-url = https://outside-section.example.com/simple',
+      '[global]',
+      '# extra-index-url = https://commented.example.com/simple',
+      '; extra_index_url = https://semicolon.example.com/simple',
+      'index-url = https://pypi.example.com/simple',
+      'extra-index-url =',
+      '  # only a comment',
+      '',
+    ].join('\r\n'),
+    'notes.txt': '--extra-index-url https://private.example.com/simple\n',
+  });
+  assert.equal(byRule(result, 'supply-chain/pip-extra-index-url').length, 0);
+});

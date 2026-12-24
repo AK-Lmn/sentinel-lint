@@ -28,6 +28,9 @@ inputs:
   args:
     description: Additional validated sentinel-lint scan flags
     required: false
+  baseline:
+    description: Path to a baseline file, so that only new findings fail the step
+    required: false
 
 outputs:
   sarif-file:
@@ -39,6 +42,9 @@ outputs:
   exit-code:
     description: sentinel-lint exit code
     value: ${{ steps.sentinel.outputs.exit-code }}
+  scan-complete:
+    description: true when every file and rule could be checked, false when the scan ended incomplete
+    value: ${{ steps.sentinel.outputs.scan-complete }}
 
 runs:
   using: composite
@@ -53,4 +59,5 @@ runs:
         SENTINEL_INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
         SENTINEL_INPUT_FAIL_ON: ${{ inputs.fail-on }}
         SENTINEL_INPUT_ARGS: ${{ inputs.args }}
+        SENTINEL_INPUT_BASELINE: ${{ inputs.baseline }}
       run: node "$GITHUB_ACTION_PATH/bin/github-action.mjs"

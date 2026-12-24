@@ -13,7 +13,7 @@ import {
   parseJsonDocument,
   stringValue,
 } from '../json-pos.mjs';
-import { safeEvidenceLabel } from './helpers.mjs';
+import { reportFindingLimit, safeEvidenceLabel } from './helpers.mjs';
 
 const DOCS = 'docs/rules.md#';
 const LIFECYCLE_SCRIPTS = new Set(['preinstall', 'install', 'postinstall']);
@@ -21,7 +21,7 @@ const OWASP_INTEGRITY = 'A08:2021-Software and Data Integrity Failures';
 
 const SHELL_PIPE_PATTERN = /(?<!\|)\|(?!\|)/;
 const FETCH_TOOL_PATTERN = /\b(?:curl|wget)\b/i;
-const NODE_EVAL_PATTERN = /\bnode\s+(?:-[A-Za-z0-9-]+\s+)*(?:-e|--eval)\b/i;
+const NODE_EVAL_PATTERN = /\bnode\s+(?:-[A-Za-z0-9-]+\s+)*(?:-e|--eval|-p|--print|-pe)\b/i;
 const EXTERNAL_SCRIPT_PATTERN = /(?:^|[\s;&"'`])(?:\.\.\/|\/(?:tmp|var|opt|etc|usr|home|root)\/|~\/|https?:\/\/)/i;
 
 function classifyLifecycleRisk(command) {
@@ -43,6 +43,17 @@ function classifyLifecycleRisk(command) {
   return null;
 }
 
+/** The parsed manifest, or null when package managers cannot read it either. */
+function parseManifest(ctx) {
+  try {
+    return parseJsonDocument(ctx.text);
+  } catch (error) {
+    if (!(error instanceof JsonDocumentError)) throw error;
+    if (error.limit) ctx.diagnostic?.('json-depth-limit', `${ctx.path}: ${error.message}; the file was not checked`);
+    return null;
+  }
+}
+
 export const lifecycleScriptRule = defineRule({
   id: 'supply-chain/lifecycle-script',
   title: 'Package install lifecycle script runs a risky command',
@@ -59,13 +70,8 @@ export const lifecycleScriptRule = defineRule({
     'Remove unnecessary install scripts, replace remote fetches or inline eval with a checked-in script under the repository, and review lifecycle hooks before installing with --ignore-scripts when possible.',
   appliesTo: ['**/package.json'],
   check(ctx) {
-    let root;
-    try {
-      root = parseJsonDocument(ctx.text);
-    } catch (error) {
-      if (error instanceof JsonDocumentError) return [];
-      throw error;
-    }
+    const root = parseManifest(ctx);
+    if (root === null) return [];
 
     const scripts = getMember(root, 'scripts');
     if (scripts === null || scripts.value.type !== 'object') return [];
@@ -146,13 +152,8 @@ export const gitUrlDependencyRule = defineRule({
   fix: 'Publish the package to a registry and pin an exact semver version backed by a lockfile with integrity hashes.',
   appliesTo: ['**/package.json'],
   check(ctx) {
-    let root;
-    try {
-      root = parseJsonDocument(ctx.text);
-    } catch (error) {
-      if (error instanceof JsonDocumentError) return [];
-      throw error;
-    }
+    const root = parseManifest(ctx);
+    if (root === null) return [];
 
     const findings = [];
     for (const section of DEPENDENCY_SECTIONS) {
@@ -160,10 +161,13 @@ export const gitUrlDependencyRule = defineRule({
       if (sectionEntry === null || sectionEntry.value.type !== 'object') continue;
 
       for (const entry of getEntries(sectionEntry.value)) {
-        if (findings.length >= MAX_FINDINGS_PER_FILE) return findings;
         const spec = stringValue(entry.value);
         const sourceKind = classifyUnpinnedSource(spec);
         if (sourceKind === null) continue;
+        if (findings.length >= MAX_FINDINGS_PER_FILE) {
+          reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+          return findings;
+        }
 
         const depName = safeEvidenceLabel(entry.key, 64);
         findings.push({
@@ -178,4 +182,207 @@ export const gitUrlDependencyRule = defineRule({
   },
 });
 
-export const supplyChainRules = Object.freeze([lifecycleScriptRule, gitUrlDependencyRule]);
+const NPMRC_ENTRY_RE = /^([ \t]*)([^=\s;#]+)[ \t]*=[ \t]*(.*)$/;
+
+/** npm turns these words and every spelling of zero into false. */
+function isNpmrcFalse(value) {
+  return ['false', 'null', 'undefined'].includes(value.toLowerCase()) || (value !== '' && Number(value) === 0);
+}
+
+/**
+ * Value of an .npmrc entry without its trailing comment and quotes. npm's ini
+ * parser ends an unquoted value at the first ";" or "#".
+ */
+function npmrcValue(raw) {
+  const quoted = /^(["'])(.*?)\1/.exec(raw);
+  return (quoted === null ? raw.split(/[;#]/, 1)[0] : quoted[2]).trim();
+}
+
+export const npmrcStrictSslOffRule = defineRule({
+  id: 'supply-chain/npmrc-strict-ssl-off',
+  title: 'npm configuration disables TLS verification or uses a registry without HTTPS',
+  category: 'supply-chain',
+  severity: 'error',
+  cwe: 'CWE-319',
+  owasp: [OWASP_INTEGRITY],
+  precision: 'high',
+  securitySeverity: '7.5',
+  docsUrl: `${DOCS}supply-chainnpmrc-strict-ssl-off`,
+  rationale:
+    'With strict-ssl=false npm accepts any certificate, and a plain HTTP registry has no certificate at all. Anyone on the network path can then replace package contents and read registry credentials.',
+  fix: 'Remove strict-ssl=false and use an https:// registry URL. For a registry with a private certificate authority, set cafile to its certificate instead of turning verification off.',
+  appliesTo: ['**/.npmrc'],
+  check(ctx) {
+    const findings = [];
+    // npm ends a line at a lone carriage return too. It counts for the entry
+    // but not for the line number, which follows the editor.
+    const lines = ctx.text.split('\n').flatMap((text, line) => {
+      let column = 0;
+      return text.split('\r').map((part) => {
+        const entry = { text: part, line: line + 1, column };
+        column += part.length + 1;
+        return entry;
+      });
+    });
+    for (let index = 0; index < lines.length; index += 1) {
+      // One over the limit is enough to know that there are more.
+      if (findings.length > MAX_FINDINGS_PER_FILE) break;
+      const match = NPMRC_ENTRY_RE.exec(lines[index].text);
+      if (match === null) continue;
+      const key = match[2].replace(/^(["'])(.*)\1$/, '$2');
+      const value = npmrcValue(match[3]);
+      const position = { line: lines[index].line, column: lines[index].column + match[1].length + 1 };
+
+      if (key === 'strict-ssl' && isNpmrcFalse(value)) {
+        findings.push({
+          ...position,
+          message: 'strict-ssl=false turns off TLS certificate verification for npm. Remove it, or set cafile for a private certificate authority.',
+        });
+      } else if (key === 'registry' || /^@[^:]+:registry$/.test(key)) {
+        // A value such as ${NPM_REGISTRY} is only known at install time.
+        if (value === '' || value.startsWith('${') || /^https:\/\//i.test(value)) continue;
+        // The URL is left out of the message because it can hold credentials.
+        findings.push({
+          ...position,
+          message: `"${safeEvidenceLabel(key, 64)}" does not use an https:// URL. Use the HTTPS address of the registry.`,
+        });
+      }
+    }
+    if (findings.length > MAX_FINDINGS_PER_FILE) reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+    return findings.slice(0, MAX_FINDINGS_PER_FILE);
+  },
+});
+
+const PIP_VALUE_OPTIONS = new Set([
+  '-i', '--index-url', '--trusted-host', '-f', '--find-links',
+  '-r', '--requirement', '-c', '--constraint', '--only-binary',
+  '--no-binary', '--use-feature', '--use-deprecated', '--hash',
+]);
+
+function requirementTokens(lines) {
+  const tokens = [];
+  let token = null;
+  let quote = null;
+  for (let row = 0; row < lines.length; row += 1) {
+    const line = lines[row];
+    const continued = line.endsWith('\\');
+    const end = continued ? line.length - 1 : line.length;
+    for (let column = 0; column < end; column += 1) {
+      const char = line[column];
+      if (quote === null && char === '#' && (column === 0 || /\s/.test(line[column - 1]))) break;
+      if (quote === null && /\s/.test(char)) {
+        if (token !== null) tokens.push(token);
+        token = null;
+        continue;
+      }
+      if (token === null) token = { value: '', line: row + 1, column: column + 1 };
+      if (char === quote) quote = null;
+      else if (quote === null && (char === '"' || char === "'")) quote = char;
+      else token.value += char;
+    }
+    if (!continued) {
+      if (token !== null) tokens.push(token);
+      tokens.push({ value: '\n' });
+      token = null;
+      quote = null;
+    }
+  }
+  if (token !== null) tokens.push(token);
+  return tokens;
+}
+
+export const pipExtraIndexUrlRule = defineRule({
+  id: 'supply-chain/pip-extra-index-url',
+  title: 'pip configuration uses extra-index-url, risking dependency confusion',
+  category: 'supply-chain',
+  severity: 'warning',
+  cwe: 'CWE-427',
+  owasp: [OWASP_INTEGRITY],
+  precision: 'high',
+  securitySeverity: '6.5',
+  docsUrl: `${DOCS}supply-chainpip-extra-index-url`,
+  rationale:
+    'Configuring an extra package index makes pip search both the private and public indexes and pick the highest matching version. An attacker who registers the same package name on the public index with a higher version can achieve dependency confusion.',
+  fix: 'Replace extra-index-url with a single --index-url (or index-url in pip.conf) that combines or proxies both indexes. If both indexes must stay configured, pin exact versions with hashes.',
+  appliesTo: ['**/requirements*.txt', '**/pip.conf'],
+  check(ctx) {
+    const lines = ctx.text.split(/\r?\n/);
+    const findings = [];
+    const message =
+      'extra-index-url configures a second package index, risking dependency confusion. Use --index-url with a single index that serves both, or pin packages with hashes.';
+    const report = (line, column) => {
+      if (findings.length >= MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        return false;
+      }
+      // The URL is left out of the message because it can hold credentials.
+      findings.push({ line, column, message });
+      return true;
+    };
+
+    if (ctx.file.name !== 'pip.conf') {
+      const tokens = requirementTokens(lines);
+      for (let index = 0; index < tokens.length; index += 1) {
+        const token = tokens[index];
+        if (PIP_VALUE_OPTIONS.has(token.value)) {
+          if (tokens[index + 1]?.value !== '\n') index += 1;
+          continue;
+        }
+        if (token.value.startsWith('--extra-index-url=') && token.value.length > '--extra-index-url='.length) {
+          if (!report(token.line, token.column)) break;
+        } else if (token.value === '--extra-index-url') {
+          const value = tokens[index + 1]?.value;
+          if (value && value !== '\n' && !value.startsWith('-')) {
+            if (!report(token.line, token.column)) break;
+            index += 1;
+          }
+        }
+      }
+      return findings;
+    }
+
+    let section = '';
+    let pending = null;
+    for (let index = 0; index < lines.length; index += 1) {
+      const line = lines[index];
+      if (/^\s*[#;]/.test(line) || line.trim() === '') continue;
+      // ConfigParser treats deeper indentation as a continuation of a value.
+      const indent = line.length - line.trimStart().length;
+      if (pending !== null && indent > pending.indent) {
+        if (pending.extra && !pending.reported) {
+          if (!report(pending.line, pending.column)) break;
+          pending.reported = true;
+        }
+        continue;
+      }
+      const header = /^\s*\[([^\]]+)\]\s*(?:[#;].*)?$/.exec(line);
+      if (header !== null) {
+        section = header[1];
+        pending = null;
+        continue;
+      }
+      const entry = /^(\s*)([^:=\s]+)\s*[:=]\s*(.*)$/.exec(line);
+      pending = null;
+      if (entry === null || section === '') continue;
+      pending = {
+        indent,
+        extra: entry[2].toLowerCase().replace(/_/g, '-').replace(/^--/, '') === 'extra-index-url',
+        line: index + 1,
+        column: entry[1].length + 1,
+        reported: false,
+      };
+      if (pending.extra && entry[3].trim() !== '') {
+        if (!report(pending.line, pending.column)) break;
+        pending.reported = true;
+      }
+    }
+    return findings;
+  },
+});
+
+export const supplyChainRules = Object.freeze([
+  lifecycleScriptRule,
+  gitUrlDependencyRule,
+  npmrcStrictSslOffRule,
+  pipExtraIndexUrlRule,
+]);

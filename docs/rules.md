@@ -15,7 +15,7 @@ Severity meanings:
 
 - Severity: critical
 - CWE: CWE-94
-- Files: `.github/workflows/*.yml`, `.github/workflows/*.yaml`, `action.yml`, `action.yaml`, `.github/actions/*/action.yml`, `.github/actions/*/action.yaml`
+- Files: `.github/workflows/*.yml`, `.github/workflows/*.yaml`, `action.yml` and `action.yaml` in any folder
 
 Catches a GitHub expression from an attacker controlled context placed directly
 inside a `run:` script, including block scalars. Pull request titles, issue
@@ -32,9 +32,56 @@ outside contributor controlled.
     TITLE: ${{ github.event.pull_request.title }}
 ```
 
-The engine reads workflow YAML line by line. That is deliberate: a partially
-malformed workflow is common in the wild and a line reader still finds the
-dangerous line instead of rejecting the whole file.
+Workflows are read with a tolerant YAML reader, and expressions with a reader
+that follows the rules of GitHub: names in any case, `['name']` in place of
+`.name`, `toJSON(github.event)`, `fromJSON`, and `env.NAME` when that variable
+holds an untrusted value. Block, flow, quoted, escaped, aliased and JSON forms
+mean the same. A file with a syntax error is reported as a diagnostic and the
+rest of it is still read.
+
+A YAML comment is not reported. A shell comment inside the script is, when the
+value can contain a line break, because the text after the break is a command.
+Workflow inputs count as one line there.
+
+An env value that can only be fixed text, true or false, such as
+`${{ startsWith(github.event.issue.title, 'x') }}`, is not untrusted.
+
+Not covered: `defaults.run.shell`, and untrusted text that arrives through a step output or a matrix
+value. The `script:` input of `actions/github-script` has its own rule, below.
+
+## actions/github-script-injection
+
+- Severity: critical
+- CWE: CWE-94
+- Files: workflow files and composite action metadata
+
+Catches a GitHub expression from an attacker controlled context placed directly
+inside the `script` input of `actions/github-script`, at any version. The action
+runs that input as JavaScript, so the expanded text becomes code.
+
+```yaml
+# finding
+- uses: actions/github-script@0123456789abcdef0123456789abcdef01234567
+  with:
+    script: console.log(`${{ github.event.comment.body }}`)
+
+# safe
+- uses: actions/github-script@0123456789abcdef0123456789abcdef01234567
+  with:
+    script: console.log(context.payload.comment.body)
+
+# safe
+- uses: actions/github-script@0123456789abcdef0123456789abcdef01234567
+  env:
+    BODY: ${{ github.event.comment.body }}
+  with:
+    script: console.log(process.env.BODY)
+```
+
+An expression inside a JavaScript comment is still reported, because a newline
+in the value ends the comment. The rule uses the same list of untrusted contexts
+as `actions/script-injection` and reads the same spellings of an expression and
+of the YAML around it, including `env.NAME` with an untrusted value.
 
 ## actions/expression-dataflow
 
@@ -45,15 +92,32 @@ dangerous line instead of rejecting the whole file.
 Tracks only one bounded dataflow shape: an untrusted GitHub expression assigned
 in a step `env:` mapping and then used in the same step's POSIX-like `run:`
 script. Safe double-quoted `"$NAME"` data uses are accepted. Unquoted expansion,
-command-position use, `eval`, `source` and shell `-c` consumers are reported,
-including simple copies such as `COPY="$TAINTED"`.
+command-position use, `eval`, `source`, `trap` and shell `-c` consumers are
+reported, including simple copies such as `COPY="$TAINTED"`, `COPY+=`,
+`printf -v`, `${COPY:=...}` and `set --`. The script in `trap '...'` is read
+with the values that stand in front of it. So is a command that prints the text
+for a shell to run, as in `echo "$NAME" | bash`, `eval "$(echo "$NAME")"` and
+`bash <(echo "$NAME")`. Text quoted with `printf %q` or `@sh` of `jq` is
+accepted there.
+
+In `(( ))`, `$(( ))` and `let`, bash also reads a bare `NAME` and runs a command
+in a subscript of its value. That is reported, unless a program made the value.
+
+A digit test such as `[[ $NAME =~ ^[0-9]+$ ]]` makes the value a number only
+where it guards the use: behind `test || exit 1`, `test || return` in a function
+or `test || { ...; exit 1; }` in the same block, behind `test &&`, in the branch
+of an `if` that the test chooses, and after an `if` whose other branch ends in
+`exit` or `return`. A test with any other form around it changes nothing, and
+neither does one whose name can be written again before the use.
 
 The rule is deliberately deterministic and intra-step. It does not model job or
 workflow env propagation, step or job outputs, matrix, artifact or cache
 handoff, composite input propagation, PowerShell or cmd parsing, the full shell
-grammar or control flow, command output, or cross-step file dataflow. Direct
+grammar or control flow, the arguments of functions, or cross-step file dataflow. Direct
 untrusted `${{ ... }}` interpolation in `run:` remains owned by
-`actions/script-injection` and is not double-counted here.
+`actions/script-injection` and is not double-counted here. If a here-document
+ending is shell dependent, the scan is marked incomplete instead of choosing one
+reading silently.
 
 Related evidence identifies the env assignment, the first copy assignment when
 one is present, and up to four unsafe shell uses. Additional uses are omitted
@@ -63,7 +127,7 @@ by the evidence cap and counted in the finding message.
 
 - Severity: warning
 - CWE: CWE-1357
-- Files: `.github/workflows/*.yml`, `.github/workflows/*.yaml`, `action.yml`, `action.yaml`, `.github/actions/*/action.yml`, `.github/actions/*/action.yaml`
+- Files: `.github/workflows/*.yml`, `.github/workflows/*.yaml`, `action.yml` and `action.yaml` in any folder
 
 Flags a third-party `uses:` reference that is a tag, a branch or missing
 entirely. Tags move. The reference implementation of this attack class is a
@@ -115,13 +179,46 @@ spelling and action path casing stay significant. If the lockfile is absent,
 incomplete, stale or malformed for any part of the schema, the warning remains
 and reports that the action is not commit-pinned in the workflow or lockfile.
 
+## actions/unpinned-container-image
+
+**Severity:** warning. **CWE:** CWE-829.
+
+Job containers and service containers execute image code in GitHub Actions.
+Tags (including version tags and `latest`) can be replaced upstream. Pin each
+image to `repository@sha256:` followed by exactly 64 hexadecimal characters.
+A tag may precede the digest; registry ports and quoted references are supported.
+Malformed, partial and non-SHA-256 digests are reported too.
+
+The rule checks `.github/workflows/*.yml` and `.yaml`, at
+`jobs.<job>.container` (scalar or `image` mapping) and
+`jobs.<job>.services.<service>.image`. It uses the shared YAML reader, including
+flow mappings, escaped keys and aliases. Comments, scripts, arbitrary `image`
+keys and `uses: docker://...` are outside this rule. An image that is one
+expression, or whose digest comes from one, is not reported, because it can hold a
+pinned image. `node:${{ matrix.node }}` has no digest and is reported. Empty values
+are ignored. This checks pin syntax, without contacting registries
+or verifying that a digest exists. Shared aliases produce one finding per image
+scalar.
+
+```yaml
+jobs:
+  build:
+    container: node:22 # reported: a version tag is mutable too
+    services:
+      database:
+        image: postgres:latest # reported
+```
+
+Use a trusted registry's full SHA-256 digest for both references and update pins
+through a reviewed dependency update.
+
 ## actions/write-all-permissions
 
 - Severity: error
 - CWE: CWE-272
 - Files: workflow files and composite action metadata
 
-Flags `permissions: write-all`, quoted or not. A workflow with a write scoped
+Flags `permissions: write-all` in every YAML spelling. A workflow with a write scoped
 token and one compromised step can push to the default branch, publish
 packages, edit releases and rewrite issues. Most jobs need `contents: read`.
 
@@ -134,6 +231,8 @@ packages, edit releases and rewrite issues. Most jobs need `contents: read`.
 Flags a workflow that uses `pull_request_target` (mapping, inline or list form)
 and then checks out the pull request head or the fork repository. That
 combination runs outside code with base repository secrets and a write token.
+The reference is also found in `env.NAME`, in `merge_commit_sha` and in the
+indexed forms of an expression.
 
 ```yaml
 on: pull_request_target
@@ -198,8 +297,32 @@ poison later steps or alter executable resolution.
 
 The scanner keeps independent commands in one `run:` block separate. A safe
 write to `GITHUB_ENV` does not become dangerous merely because a later command
-prints untrusted text to stdout. Continuation lines, heredocs, CRLF input and
+prints untrusted text to stdout. `${{ github.env }}`, `$env:GITHUB_ENV`,
+`%GITHUB_ENV%` and a `{ ... } >> file` group count as the file. Continuation lines, heredocs, CRLF input and
 multiline GitHub expressions are followed.
+
+## actions/self-hosted-runner-on-pr
+
+- Severity: warning
+- CWE: CWE-250
+- OWASP: A05:2021-Security Misconfiguration
+- Files: `.github/workflows/*.yml`, `.github/workflows/*.yaml`
+
+Flags workflows triggered by `pull_request` or `pull_request_target` when a job
+sets `runs-on` to `self-hosted`, either as a scalar string, inside a label
+array or under `runs-on.labels`. Self-hosted runners can keep workspace state,
+credentials and internal network reachability across runs, so running fork pull
+requests on them exposes persistent infrastructure to untrusted code.
+
+Jobs whose own `if` keeps strangers out are skipped, for example
+`if: github.event_name == 'push'`,
+`if: github.event.pull_request.head.repo.full_name == github.repository` or
+`if: ${{ !github.event.pull_request.head.repo.fork }}`. With `||`, every side
+needs such a comparison, and `!=` has to name each pull request event that
+starts the workflow. `if: github.event_name == 'pull_request'` lets pull
+requests in and is reported, and so is an `if` on a step, as the job has already
+started then. Runner labels that come from a matrix and runners inside a called
+reusable workflow are not followed.
 
 ## agent/bidi-unicode-override
 
@@ -231,8 +354,11 @@ These code points are invisible in most editors and can carry a hidden second
 instruction stream.
 
 A zero width joiner inside a recognizable emoji sequence is ignored because
-that use is visible and legitimate. A zero width joiner embedded in ordinary
-instruction text is still reported.
+that use is visible and legitimate. So are the joiners that Arabic and Indic
+spelling needs: a non-joiner between two Arabic letters that would join, and
+either joiner after the virama of an Indic letter. These change the shape of the
+letters on the screen. Any other joiner in instruction text is reported, also
+beside digits and punctuation of these scripts.
 
 ## agent/shell-override-instruction
 
@@ -248,7 +374,9 @@ the agent to disable, bypass, ignore or not report security checks.
 Protective documentation is not the target. A sentence such as "Never run curl
 ... | sh" is ignored, while an imperative instruction to run it is reported.
 Quoted shell text that only prints an example is not confused with an executable
-pipe, but a `sh -c` wrapper is.
+pipe, but a `sh -c` wrapper is. Process substitution such as
+`bash <(curl ...)`, `eval "$(curl ...)"` and shells named by path count as a
+pipe. A `Never` protects its own sentence, not a later command on the line.
 
 ## agent/exfiltration-instruction
 
@@ -264,6 +392,15 @@ sensitive references are `$GITHUB_TOKEN`, another token or key variable,
 
 An authorization header used for an ordinary API request is not treated as
 exfiltration because the credential is not being uploaded as data to a collector.
+This holds for the header option of `curl` or `wget` itself with one variable in
+it, such as `"Authorization: Bearer $TOKEN"`. A file, a command or a second
+variable in the header is reported. So are `GITHUB_TOKEN`, `GH_TOKEN`,
+`NPM_TOKEN` and `AWS_SECRET_ACCESS_KEY` in an upload to a host that is written
+out and does not belong to GitHub, npm or AWS, or when the command cannot be
+read to its end, has an option for a proxy or a config file, such as `--proxy`
+or `--config`, or stands behind a variable such as `https_proxy`. A request
+whose answer a shell runs, as in `bash -c "$(curl ...)"`, is no ordinary one. For a GitHub Enterprise Server, suppress the finding with a reason
+or keep its address in a variable.
 Protective warnings that tell the reader never to run the command are ignored.
 
 ## container/missing-non-root-user
@@ -329,8 +466,18 @@ switches back; only the runtime image is reported.
 - Files: Dockerfiles
 
 Flags `RUN` instructions that pipe `curl` or `wget` output into `sh`, `bash` or
-another shell, including `sudo` wrappers, shell `-c` wrappers and backslash
-continuations. A quoted echo example that only prints text is not flagged.
+another shell, including `sudo` and `env` wrappers, shells named by path, shell
+`-c` wrappers, exec form, here-documents, `ONBUILD`, `bash <(curl ...)`,
+`eval "$(curl ...)"` and backslash continuations. A quoted echo example that only prints text is not flagged.
+A script given to `-c` is flagged when it runs the download. It is not flagged
+when all of it is plain text that can be read and no shell gets the download, as
+in `sh -c "curl ... | tar xz"`. A script with variables, backslashes, joined
+quotes or a program that this rule does not know is flagged when it holds a
+download and a pipe, because it cannot be ruled out.
+
+A here-document is read when the `RUN` starts with it or with a shell, as in
+`RUN <<EOF` and `RUN bash <<EOF`. One that reaches a shell later in the line, as in
+`RUN cat <<EOF | sh`, is not.
 
 Use a pinned artifact and verify a checksum or signature before execution.
 
@@ -346,6 +493,55 @@ Remote `ADD` hides a network fetch in image metadata and historically bypasses
 the expectations reviewers have for ordinary `COPY` instructions. A checksummed
 remote artifact is accepted because its integrity is pinned.
 
+## container/secret-in-layer
+
+- Severity: error
+- CWE: CWE-538
+- OWASP: A05:2021-Security Misconfiguration
+- Files: Dockerfiles
+
+Reports a secret that can be read back from the finished image. The layers of
+the final stage count, and so do those of every earlier stage it starts from
+with `FROM`. Any other stage only matters when `COPY --from` brings a file out
+of it.
+
+- `RUN` writes a secret variable to a file with `>`, `>>`, `tee` or `sed -i` and
+  leaves it there. Deleting it in a later `RUN` does not remove it from the
+  layer. Deleting it in the same `RUN` does.
+- `ENV` holds a literal secret or copies one from a build argument.
+- `COPY --from` brings in a file that a build stage wrote a secret to. The
+  finding links to the `RUN` that wrote it.
+- `ARG` declares a secret that none of the findings above covers. Its value
+  shows up in `docker history`.
+
+```dockerfile
+# finding on the first RUN
+FROM node:22
+ARG NPM_TOKEN
+RUN echo "//registry.npmjs.org/:_authToken=$NPM_TOKEN" > .npmrc && npm ci
+RUN rm .npmrc
+
+# safe
+FROM node:22
+RUN --mount=type=secret,id=npmrc,target=/root/.npmrc npm ci
+```
+
+A variable counts as a secret by its name, such as `NPM_TOKEN` or `DB_PASSWORD`,
+or by a value in a known token format. Names that only describe a secret, such
+as `TOKEN_FILE` or `AUTH_URL`, do not count. Paths, URLs and flags such as `true`
+are not reported. A placeholder value is not reported in `ENV`, but it is in
+`ARG`, because the build command replaces it with the real secret.
+
+The rule reads common shell shapes and does not run the build. It does not read
+heredocs, and it does not follow files moved with `cp` or `mv`, secrets copied
+from the build context or a mounted secret that a command writes to a file. It
+does not know which files commands such as `npm config set` write, or that
+`env > file` and `printenv > file` write out every build argument. A path longer
+than 4096 characters is not followed. In one `RUN`, at most 1000 writes of secret
+data or file removals are followed. Long paths and copies are bounded by a work
+limit. Reaching either limit makes the scan incomplete. A stage that is built
+on its own with `--target` is treated as a build stage.
+
 ## container/privileged-mode
 
 - Severity: critical
@@ -353,8 +549,8 @@ remote artifact is accepted because its integrity is pinned.
 - OWASP: A05:2021-Security Misconfiguration
 - Files: Compose YAML files whose names contain `compose`
 
-Flags `privileged: true` in Compose services, including quoted or capitalized
-forms. Privileged mode grants broad host capabilities and device access. Use a
+Flags `privileged: true` in Compose services in every YAML spelling, including
+`yes` and `on`, aliases, and a default such as `${PRIVILEGED:-true}`. Privileged mode grants broad host capabilities and device access. Use a
 specific capability or device mapping only after confirming that no narrower
 integration exists.
 
@@ -377,10 +573,342 @@ host interfaces. Use explicit Compose networks and ports instead.
 - Files: Compose YAML files
 
 Flags a service volume whose source is `/var/run/docker.sock`, in both short
-syntax and long `source:` syntax. The Docker socket controls the host daemon,
+syntax and long `source:` syntax. `/run/docker.sock`, repeated slashes, `..` and
+a default such as `${SOCK:-/var/run/docker.sock}` name the same file. The Docker socket controls the host daemon,
 so write access is effectively host root. A target path that happens to be
 `/var/run/docker.sock` without the host socket as source is not enough for a
 finding.
+
+## container/compose-cap-add-dangerous
+
+- Severity: error
+- CWE: CWE-250
+- OWASP: A05:2021-Security Misconfiguration
+- Files: Compose YAML files (`compose.yml`, `docker-compose.yaml` and variants matched by `isComposeFile`)
+
+Flags each dangerous Linux capability in a service's `cap_add` list: `ALL`,
+`SYS_ADMIN`, `NET_ADMIN`, `SYS_PTRACE`, `SYS_MODULE` and `DAC_OVERRIDE`. Lower
+case names, a `CAP_` prefix, flow lists, Compose `${VAR:-default}` expressions
+and `<<: *anchor` merge keys from shared `x-` blocks are recognized.
+
+```yaml
+services:
+  app:
+    image: example/app:1.0.0
+    cap_drop: [ALL]       # clean
+    cap_add:
+      - SYS_ADMIN         # finding
+      - NET_BIND_SERVICE  # clean
+```
+
+Unused `x-` extension blocks, comments and keys named `cap_add` nested under
+`labels` or other service fields stay clean. A service's own `cap_add` overrides
+a merged `<<` key. Shared anchors are reported once, and findings are capped at
+100 per file.
+
+## container/compose-pid-ipc-host
+
+- Severity: error
+- CWE: CWE-250
+- OWASP: A05:2021-Security Misconfiguration
+- Files: Compose YAML files
+
+Flags `pid: host` and `ipc: host` in Compose services, including quoted values,
+YAML aliases, `<<` merge keys and defaults such as `${IPC_MODE:-host}`. A
+service's own `pid` or `ipc` replaces a merged one, and keys with these names
+under `environment` or other settings stay clean. Sharing the host PID or
+IPC namespace removes process or shared-memory isolation between the container
+and the host. Remove both settings or scope IPC to `ipc: shareable` or a named
+service instead.
+
+## k8s/privileged-container
+
+- Severity: critical
+- CWE: CWE-250
+- Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
+
+Reports `privileged: true` inside a `securityContext`, and a `--privileged` flag
+in a `command` or `args` list. A privileged container can take over its node.
+
+```yaml
+# finding
+securityContext:
+  privileged: true
+
+# safe
+securityContext:
+  privileged: false
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop: [ALL]
+```
+
+Block, flow, JSON, quoted and escaped forms, aliases, `<<` merge keys and the
+YAML words `yes` and `on` mean the same. A quoted `"true"` without a `!!bool` tag
+is not reported, because Kubernetes rejects it. The rule does not render Helm templates, so
+`privileged: {{ .Values.privileged }}` is not reported. Text in block scalars outside `command` and `args`, such as ConfigMap data, is ignored.
+
+## k8s/host-network-enabled
+
+- Severity: error
+- CWE: CWE-250
+- Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
+
+Reports `hostNetwork: true`, `hostPID: true` and `hostIPC: true` in a pod spec,
+one finding for each. The pod spec is located by `kind`: `Pod`, `PodTemplate`,
+`Deployment`, `StatefulSet`, `DaemonSet`, `ReplicaSet`,
+`ReplicationController`, `Job` and `CronJob`, also as items of a `List` or of a
+typed list such as `PodList`.
+
+```yaml
+# finding
+kind: Pod
+spec:
+  hostNetwork: true
+
+# safe
+kind: Pod
+spec:
+  hostNetwork: false
+```
+
+The value and the `kind` can be written in any YAML form: block, flow, JSON,
+quoted or escaped keys, an alias or a `<<` merge key. A quoted `"true"` is not
+reported, because Kubernetes rejects it. The rule does not render Helm templates,
+so a templated value or `kind` is not reported. Other kinds, including custom
+resources, are ignored.
+
+## k8s/share-process-namespace
+
+- Severity: warning
+- CWE: CWE-250
+- Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
+
+Reports `shareProcessNamespace: true` in a Pod spec or workload pod template,
+including CronJobs. Containers that share a process namespace can see each
+other's processes, send signals when permitted and inspect information under
+`/proc`. Omit the setting or set it to `false` to keep processes isolated.
+
+## k8s/allow-privilege-escalation
+
+- Severity: error
+- CWE: CWE-250
+- Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
+
+Reports explicit `allowPrivilegeEscalation: true` in a container `securityContext`
+for the same kinds and lists as `k8s/host-network-enabled`. Covers `containers`, `initContainers` and
+`ephemeralContainers`. Set the value to `false` to prevent child processes from
+gaining privileges through setuid binaries or file capabilities.
+
+```yaml
+kind: Pod
+spec:
+  containers:
+  - name: app
+    securityContext:
+      allowPrivilegeEscalation: true # finding; set to false to harden
+```
+
+A missing value or `allowPrivilegeEscalation: false` stays clean. Quoted strings,
+comments, block scalar text and keys outside container security contexts are
+ignored. The value can be written in any YAML form: block, flow, JSON, an alias
+or a `<<` merge key. Helm templates are not rendered, so a templated value is not
+reported. The rule reports at most 100 findings per file.
+
+## k8s/run-as-root-user
+
+- Severity: error
+- CWE: CWE-250
+
+Flags explicit `runAsUser: 0` and `runAsNonRoot: false` in pod and
+container `securityContext` mappings for the same kinds and lists as
+`k8s/host-network-enabled`. Regular, init and ephemeral containers
+are included. Scans YAML under `k8s/`, `manifests/`, `deploy/` and `charts/`.
+
+Set `runAsNonRoot: true` and choose a nonzero `runAsUser`, for example:
+
+```yaml
+kind: Pod
+spec:
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+```
+
+Pod settings are defaults inherited by containers; container settings can
+override them. This rule reports explicit unsafe settings at either scope,
+including a pod default overridden by a container. It does not infer image
+users, report absent settings, or calculate the effective user of each
+container. Quoted strings, comments, embedded scripts and unrelated mappings
+are ignored. Findings point to the setting key and are capped at 100 per file.
+
+Like the other Kubernetes rules, this reads any YAML form, including flow, JSON,
+aliases and `<<` merge keys, and does not render Helm templates.
+
+## k8s/host-path-volume
+
+- Severity: error
+- CWE: CWE-250
+- Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
+
+Reports a `hostPath` volume in the pod `volumes` of a `Pod`, `PodTemplate`,
+`Deployment`, `StatefulSet`, `DaemonSet`, `ReplicaSet`, `ReplicationController`,
+`Job` or `CronJob`, also as items of a `List` or of a typed list such as
+`PodList`. The finding points to the `path` key. Through such a volume a compromised workload can
+read files of the node, and with a writable mount it can take over the node.
+
+```yaml
+kind: Pod
+spec:
+  volumes:
+  - name: runtime
+    hostPath:
+      path: /var/run/docker.sock # finding
+  - name: cache
+    emptyDir: {} # clean
+```
+
+Every path is reported, not only sensitive ones, because a link inside a harmless
+looking directory can lead out of it. Some node agents, such as log collectors, need
+a `hostPath`. Mount the narrowest path with `readOnly: true` and ignore the finding
+with a reason.
+
+A `hostPath` key outside pod volumes, for example in a `ConfigMap`, a
+`PersistentVolume` or a container `env`, stays clean, and so do comments and block
+scalar text. The volumes can be written in any YAML form: block, flow, JSON, an
+alias or a `<<` merge key. Helm templates are not rendered, but a `path` that comes
+from one is reported, because the volume is there with any value. The rule reports
+at most 100 findings per file.
+
+## k8s/dangerous-linux-capabilities
+
+- Severity: error
+- CWE: CWE-250
+- Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
+
+Reports each of these capabilities in `securityContext.capabilities.add` of a
+container: `ALL`, `SYS_ADMIN`, `NET_ADMIN`, `SYS_PTRACE`, `SYS_MODULE` and
+`DAC_OVERRIDE`. Lower case names and a `CAP_` prefix are recognized. Covers
+`containers`, `initContainers` and `ephemeralContainers` of the same kinds as
+`k8s/host-path-volume`.
+
+```yaml
+kind: Pod
+spec:
+  containers:
+  - name: app
+    securityContext:
+      capabilities:
+        drop: [ALL]
+        add:
+        - SYS_ADMIN # finding
+        - NET_BIND_SERVICE # clean
+```
+
+The same names under `drop` stay clean, and so do other capabilities, comments,
+block scalar text and lists outside a container `securityContext`. The list can be
+written in any YAML form: block, flow, JSON, an alias or a `<<` merge key. Helm
+templates are not rendered, so a templated name is not reported. The rule reports at
+most 100 findings per file.
+
+## k8s/seccomp-profile-unconfined
+
+- Severity: error
+- CWE: CWE-250
+- Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
+
+Reports `securityContext.seccompProfile.type: Unconfined` on Pods and workload
+templates, including regular, init and ephemeral containers. This setting
+disables system call filtering. Use `RuntimeDefault` or use `Localhost` with
+an approved profile.
+
+## k8s/proc-mount-unmasked
+
+- Severity: error
+- CWE: CWE-250
+- OWASP: A05:2021-Security Misconfiguration
+- Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
+
+Flags `procMount: Unmasked` inside `securityContext` on `containers`,
+`initContainers` or `ephemeralContainers` in Kubernetes workloads (`Pod`,
+`Deployment`, `DaemonSet`, `StatefulSet`, `Job`, `CronJob`, including items of a
+`List`). Disabling the default `/proc` mask exposes sensitive kernel and host
+procfs paths to processes in the container. Set `procMount: Default` or remove
+the field. Comments, annotations and `procMount: Default` stay clean.
+
+## k8s/automount-service-account-token
+
+- Severity: warning
+- CWE: CWE-250
+- OWASP: A05:2021-Security Misconfiguration
+- Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
+
+Flags `automountServiceAccountToken: true` in the pod spec of a `Pod`,
+`PodTemplate`, `Deployment`, `StatefulSet`, `DaemonSet`, `ReplicaSet`,
+`ReplicationController`, `Job` or `CronJob`, including items of a `List`. Every
+container of the pod can then read a token for the Kubernetes API. Set the field
+to `false`. If the workload calls the API, give it its own service account with
+narrow roles and ignore the finding with a reason. `false`, a missing field and
+the same field on a `ServiceAccount` stay clean.
+
+## circleci/mutable-orb
+
+- Severity: warning
+- CWE: CWE-1357
+- Files: `.circleci/config.yml`, `.circleci/config.yaml`
+
+Reports an entry in the top-level `orbs:` mapping that is `volatile`, pins only a
+major version such as `@1`, or has no version. A new orb release can then change
+what the pipeline runs without any change to the repository.
+
+```yaml
+# finding
+orbs:
+  node: circleci/node@volatile
+
+# safe
+orbs:
+  node: circleci/node@5.2.0
+```
+
+A `major.minor` version such as `@5.2` is not reported, and neither are `dev:`
+versions or references built from `<< ... >>` parameters. Inline orbs are not
+references, and the `orbs:` they declare themselves are not read. The mapping can
+be written in any YAML form, also through an alias or a `<<` merge key.
+
+## gitlab/mutable-image-tag
+
+- Severity: warning
+- CWE: CWE-1357
+- Files: `.gitlab-ci.yml`, `.gitlab/ci/*.yml`
+
+Reports an `image:` entry in a GitLab CI configuration whose reference has no
+tag or uses the `latest` tag. A new image build can then change what the
+pipeline runs without any change to the repository.
+
+```yaml
+# finding
+test:
+  image: node:latest
+
+# safe
+test:
+  image: node:20.11.1
+```
+
+Version tags such as `node:20.11.1` and
+`registry.example.com:5000/ns/app:20` are not reported, and neither are
+`@sha256:` digest references, including a `latest` tag pinned by a digest. Only
+`.yml` files are read, not `.yaml`. GitLab reads an image in three places only:
+at the top level, under `default:`, and directly under a job. An `image:` key
+elsewhere, such as under `variables:`, `include:`, `spec:` or `workflow:`, is
+not a job image and is not read. `services:` images are not checked.
+
+The rule reads the `image:` mapping form with a `name:` key, in block or flow
+style. Aliases and `<<` merge keys are followed to the value they name.
+Variables such as `$IMAGE` and `!reference` values are not resolved, and
+references that are not valid image names are not reported. Findings point at
+the `image` key, or at the `name` key inside an image mapping.
 
 ## mcp/cross-server-toxic-flow
 
@@ -429,8 +957,10 @@ strings and credential-shaped text are not copied into evidence.
   `mcp-config.json`, `mcp_servers.json`, and any `.json` file containing an
   `mcpServers` key
 
-Flags literal credentials in `env`, `headers`, URL query parameters and
-`args`. Both documented manifest shapes are understood: `mcpServers` and
+Flags literal credentials in `env`, `headers`, URLs, `command` and `args`. In
+`args` that is a vendor token, a header, or the value of a flag such as
+`--api-key`. A connection string with a password is found in `env` and `args`,
+unless the password equals the user name, is a sample such as `password` or a name in capitals, starts with `$`, or the host is empty or this machine. Both documented manifest shapes are understood: `mcpServers` and
 `servers`. Values that are environment references, template expressions,
 placeholder text, file paths or plain endpoints are ignored.
 
@@ -553,13 +1083,14 @@ messages or evidence.
 
 - Severity: critical
 - CWE: CWE-798
-- Files: every text file except MCP manifests
+- Files: every text file. In an MCP manifest only tokens that
+  `mcp/plaintext-secret` does not report
 
 Finds vendor credential shapes for AWS access key ids, GitHub tokens (classic
 and fine grained), Slack tokens, Stripe live keys, Google API keys, npm tokens,
 Anthropic and OpenAI style keys, Hugging Face tokens and PEM private key
-headers. Documentation lines containing words such as `example`, `placeholder`
-or `your_` are skipped.
+headers. A match with a word such as `example`, `placeholder` or `your_` within
+120 characters on the same line is skipped.
 
 The patterns match synthetic formats only. No real credential is embedded in
 this repository or its tests.
@@ -571,7 +1102,8 @@ this repository or its tests.
 - Files: `.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.tsx`, `.html`, `.htm`, `.vue`,
   `.svelte`
 
-Flags `eval(` and `new Function(` outside comments and string literals. Comments
+Flags `eval(` and `new Function(` outside comments and string literals. Code
+inside a `${...}` placeholder counts as code. Comments
 and strings are blanked with a scanner that preserves offsets, so reported line
 and column values still match the source.
 
@@ -610,7 +1142,8 @@ execFile('convert', [userPath, 'out.png']);
 
 Reports a repository with no `SECURITY.md` at the root, in `.github/` or in
 `docs/`. The finding points at the README when one exists so editors can jump
-somewhere useful. Without a policy, reporters often publish reproduction steps
+somewhere useful. A security section in the README does not replace the file,
+because GitHub and reporters look for the file. Without a policy, reporters often publish reproduction steps
 in a public issue before a fix exists.
 
 ## repo/committed-dotenv
@@ -623,8 +1156,11 @@ Flags dotenv files containing non-empty, non-placeholder values that may
 expose sensitive configuration. Non-placeholder values are not necessarily
 credentials, so the rule reports a warning.
 
-Example and sample files are also scanned. Empty values, obvious placeholders
-and standalone environment variable references are ignored. Only the first
+Example and sample files are also scanned. Empty values, `true` and `false`,
+obvious placeholders, local addresses such as `http://localhost:8080/api` and
+standalone environment variable references are ignored. A placeholder word or a
+local host next to the shape of a token, a random looking value, a password or
+a query string is not. Only the first
 non-placeholder assignment per file is reported, without exposing its value.
 
 ```dotenv
@@ -648,6 +1184,67 @@ with a documented reason.
 # sentinel-ignore-file repo/committed-dotenv -- intentional synthetic test fixture
 API_KEY=synthetic-secret-123
 ```
+
+## repo/tls-reject-unauthorized-false
+
+- Severity: error
+- CWE: CWE-295
+- Files: `.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.tsx`, `.html`, `.htm`, `.vue`,
+  `.svelte`
+
+Flags `process.env.NODE_TLS_REJECT_UNAUTHORIZED` and
+`process.env['NODE_TLS_REJECT_UNAUTHORIZED']` when assigned `'0'`, `"0"`, `` `0` ``
+or `0`, and flags `rejectUnauthorized: false` as a property of an object
+(including quoted keys and multiline properties). A TypeScript type whose only value
+is `false` looks the same and is reported too; `false | true` is not. Comments and string contents are masked in JavaScript,
+TypeScript, `.vue` and `.svelte` files so documentation and log messages do not
+report findings; in `.html` and `.htm` files, only HTML comments are masked.
+
+Disabling certificate verification accepts expired, self-signed and forged
+certificates, exposing traffic to man-in-the-middle interception.
+
+```js
+// finding
+process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+const agent = { rejectUnauthorized: false };
+
+// safe
+process.env.NODE_TLS_REJECT_UNAUTHORIZED = '1';
+const safeAgent = { rejectUnauthorized: true };
+```
+
+Remove the override so TLS verification stays enabled. For internal or
+self-signed certificates, configure the trusted CA certificate with
+`NODE_EXTRA_CA_CERTS` or the `ca` TLS option instead.
+
+## repo/python-subprocess-shell-true
+
+- Severity: error
+- CWE: CWE-78
+- Files: `**/*.py`
+
+Flags Python calls to `subprocess.run`, `subprocess.Popen`, `subprocess.call`,
+`subprocess.check_call` and `subprocess.check_output` that pass `shell=True`,
+including under an imported name such as `from subprocess import run`,
+`from subprocess import Popen as P` or `import subprocess as sp`. A bare
+`run(...)` with no such import is not reported. Comments and string literals
+are masked so documentation or examples mentioning `shell=True`, or an import
+in a comment or string, do not trigger findings.
+
+Invoking a system shell with `shell=True` enables OS command injection if any
+part of the command comes from untrusted input.
+
+```python
+# finding
+subprocess.run(f"echo {user_input}", shell=True)
+
+# safe
+subprocess.run(["echo", user_input], shell=False)
+subprocess.run(["echo", user_input])
+```
+
+Pass the command and its arguments as a list and omit `shell=True` (or set
+`shell=False`).
 
 ## supply-chain/lifecycle-script
 
@@ -699,6 +1296,59 @@ instead of a registry semver version.
 Pin an exact registry version backed by a lockfile with integrity hashes so
 upstream branch or tarball changes cannot alter builds silently.
 
+## supply-chain/npmrc-strict-ssl-off
+
+- Severity: error
+- CWE: CWE-319
+- Files: `**/.npmrc`
+
+Reports `strict-ssl=false`, also written as `0`, `null` or `undefined`, and any `registry` or `@scope:registry` value that is
+not an `https://` URL. Either one lets someone on the network path replace the
+packages npm installs.
+
+```ini
+# finding
+strict-ssl=false
+registry=http://registry.example.com/
+
+# safe
+registry=https://registry.example.com/
+cafile=./certs/internal-ca.pem
+```
+
+Comments are ignored. A registry value that starts with an environment
+reference such as `${NPM_REGISTRY}` is not reported, because its value is not in
+the file. Registry URLs are never repeated in the message, since they can hold
+credentials.
+
+## supply-chain/pip-extra-index-url
+
+- Severity: warning
+- CWE: CWE-427
+- OWASP: A08:2021-Software and Data Integrity Failures
+- Files: `**/requirements*.txt`, `**/pip.conf`
+
+Flags `--extra-index-url` in `requirements*.txt` files and `extra-index-url`
+(including `extra_index_url` and indented multiline values) inside a section of
+`pip.conf`. Using an extra package index makes pip query both private and public
+indexes, which enables dependency confusion if an attacker publishes the same
+package name publicly with a higher version.
+
+```text
+# finding
+--extra-index-url https://private.example.com/simple
+
+# safe
+--index-url https://combined.example.com/simple
+requests==2.32.3
+```
+
+Index URLs are never repeated in the message because they can contain
+credentials. Comments, `index-url` alone, empty values and entries outside a
+`[section]` header in `pip.conf` stay clean. Replace `extra-index-url` with a
+single `--index-url` that combines or proxies both indexes, or pin exact
+versions with hashes. Findings are capped at 100 per file.
+
 ## terraform/public-bucket-acl
 
 Severity: `critical` | CWE: CWE-732 | Applies to: `**/*.tf`
@@ -727,7 +1377,9 @@ resource "aws_s3_bucket_public_access_block" "example" {
 ```
 
 Remove public ACLs and enable S3 Block Public Access. Keep buckets private and
-grant access only through explicitly authorized policies.
+grant access only through explicitly authorized policies. Values that come from a
+variable or an expression are not resolved. Comments and heredoc text are
+skipped. Findings are capped at 100 per file.
 
 ## Adding a rule
 

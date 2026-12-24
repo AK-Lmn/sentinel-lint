@@ -3,15 +3,17 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
+import { applyBaseline, BaselineError, loadBaseline } from '../src/baseline.mjs';
 import { ConfigError, loadConfig } from '../src/config.mjs';
-import { EXIT_CODES, isDirectInvocation, loadRulesForScan } from '../src/cli.mjs';
+import { EXIT_CODES, exitCodeFor, incompleteNotice, isDirectInvocation, loadRulesForScan } from '../src/cli.mjs';
 import { scan } from '../src/engine.mjs';
 import { assertValidGlob } from '../src/globs.mjs';
 import { PluginError } from '../src/plugins.mjs';
 import { formatReport, toSarif } from '../src/reporters/index.mjs';
 import { artifactUri } from '../src/reporters/sarif.mjs';
-import { meetsThreshold } from '../src/rule-api.mjs';
+import { escapeJsonLog, singleLine } from '../src/text.mjs';
 import { VERSION } from '../src/version.mjs';
+import { isSameFile, writeTarget, writeWithoutLinks } from '../src/write-target.mjs';
 
 export class ActionInputError extends Error {
   constructor(message) {
@@ -201,27 +203,21 @@ async function existingRealPath(candidate, label) {
 }
 
 async function resolveOutputPath(candidate, workspace) {
-  const missing = [];
-  let existing = candidate;
-  for (;;) {
-    try {
-      const real = await fs.realpath(existing);
-      const resolved = path.join(real, ...missing);
-      if (!inside(workspace, resolved)) {
-        throw new ActionInputError('sarif-file must stay inside the GitHub workspace');
-      }
-      if (missing.length === 0) {
-        const stat = await fs.stat(resolved);
-        if (stat.isDirectory()) throw new ActionInputError('sarif-file points at a directory');
-      }
-      return resolved;
-    } catch (error) {
-      if (error instanceof ActionInputError) throw error;
-      const parent = path.dirname(existing);
-      if (parent === existing) throw new ActionInputError('sarif-file has no existing parent directory');
-      missing.unshift(path.basename(existing));
-      existing = parent;
-    }
+  const target = await writeTarget(candidate);
+  if (target === null || !inside(workspace, target)) {
+    throw new ActionInputError('sarif-file must stay inside the GitHub workspace');
+  }
+  const stat = await fs.stat(target).catch(() => null);
+  if (stat?.isDirectory()) throw new ActionInputError('sarif-file points at a directory');
+  return target;
+}
+
+/** The scan takes time, so the path is checked again for links that were made meanwhile. */
+async function writeReport(file, text) {
+  const unchanged = (await writeTarget(file)) === file;
+  if (unchanged) await fs.mkdir(path.dirname(file), { recursive: true });
+  if (!unchanged || !(await writeWithoutLinks(file, text))) {
+    throw new ActionInputError('sarif-file was replaced by a link during the scan');
   }
 }
 
@@ -244,6 +240,7 @@ export async function parseActionInputs(env, cwd = process.cwd()) {
   const sarifFileInput = inputValue(env, 'SENTINEL_INPUT_SARIF_FILE', 'sentinel-lint.sarif') || 'sentinel-lint.sarif';
   const failOnInput = inputValue(env, 'SENTINEL_INPUT_FAIL_ON', 'high').trim().toLowerCase() || 'high';
   const argsInput = inputValue(env, 'SENTINEL_INPUT_ARGS', '');
+  const baselineInput = inputValue(env, 'SENTINEL_INPUT_BASELINE', '');
 
   if (!Object.hasOwn(FORMATS, formatInput)) {
     throw new ActionInputError(`format must be one of sarif, text or json; got "${formatInput}"`);
@@ -260,6 +257,11 @@ export async function parseActionInputs(env, cwd = process.cwd()) {
 
   const configPath = configInput === '' ? null : await resolvePathInput(configInput, cwd, workspace, 'config');
   const sarifFile = await resolveOutputPath(path.resolve(cwd, sarifFileInput), workspace);
+  const baselinePath =
+    baselineInput === '' ? null : await resolvePathInput(baselineInput, cwd, workspace, 'baseline');
+  if (baselinePath !== null && formatInput === 'sarif' && (await isSameFile(baselinePath, sarifFile))) {
+    throw new ActionInputError('sarif-file and baseline must be different files');
+  }
   const extra = parseExtraArgs(argsInput);
 
   for (let index = 0; index < extra.plugins.length; index += 1) {
@@ -269,8 +271,10 @@ export async function parseActionInputs(env, cwd = process.cwd()) {
   return {
     workspace,
     scanTarget,
+    requestedTarget: path.resolve(cwd, scanPathInput),
     targetIsFile: targetStat.isFile(),
     configPath,
+    baselinePath,
     format: formatInput,
     reporter: FORMATS[formatInput],
     sarifFile,
@@ -281,42 +285,78 @@ export async function parseActionInputs(env, cwd = process.cwd()) {
 }
 
 export function escapeSummaryCell(value) {
-  return String(value)
+  return singleLine(value)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/\|/g, '&#124;')
     .replace(/\[/g, '&#91;')
     .replace(/\]/g, '&#93;')
-    .replace(/[\r\n]+/g, ' ');
+    .replace(/[\\`*_~]/g, (char) => `&#${char.charCodeAt(0)};`)
+    .replace(/:\/\//g, '&#58;//')
+    .replace(/\bwww\./gi, 'www&#46;');
+}
+
+function baselineCounts(result) {
+  if (result.baseline === undefined) return '';
+  const stale = result.baseline.stale.length;
+  return ` (${result.baseline.known} known, ${result.baseline.new} new, ${stale} stale baseline ${stale === 1 ? 'entry' : 'entries'})`;
 }
 
 export function buildStepSummary(result, inputs, exitCode) {
+  const counts = baselineCounts(result);
   const lines = [
     '## sentinel-lint',
     '',
-    `**${result.summary.findings} ${result.summary.findings === 1 ? 'finding' : 'findings'}** in **${result.summary.filesScanned} ${result.summary.filesScanned === 1 ? 'file' : 'files'}**. Threshold \`${inputs.failOn}\`. Exit code \`${exitCode}\`.`,
+    `**${result.summary.findings} ${result.summary.findings === 1 ? 'finding' : 'findings'}**${counts} in **${result.summary.filesScanned} ${result.summary.filesScanned === 1 ? 'file' : 'files'}**. Threshold \`${inputs.failOn}\`. Exit code \`${exitCode}\`.`,
     '',
   ];
 
-  if (result.findings.length === 0) {
-    lines.push('No findings were reported by the active rules.', '');
-    return `${lines.join('\n')}\n`;
+  const incomplete = result.incomplete ?? [];
+  if (incomplete.length > 0) {
+    lines.push('**The scan is incomplete. This is not a pass.**', '');
+    for (const reason of incomplete.slice(0, 10)) lines.push(`- ${escapeSummaryCell(reason.code)}: ${escapeSummaryCell(reason.message)}`);
+    if (incomplete.length > 10) lines.push(`- ${incomplete.length - 10} more`);
+    lines.push('');
   }
 
-  lines.push('| Severity | Rule | Location | Message |');
-  lines.push('| --- | --- | --- | --- |');
-  const shown = result.findings.slice(0, 20);
-  for (const finding of shown) {
-    const location = finding.file === null ? 'repository' : `${finding.file}:${finding.line}:${finding.column}`;
-    lines.push(
-      `| ${escapeSummaryCell(finding.severity)} | ${escapeSummaryCell(finding.ruleId)} | ${escapeSummaryCell(location)} | ${escapeSummaryCell(finding.message)} |`,
-    );
+  if (result.findings.length === 0) {
+    lines.push('No findings were reported by the active rules.', '');
+  } else {
+    const withBaseline = result.baseline !== undefined;
+    lines.push(`| Severity | Rule | Location | Message |${withBaseline ? ' Baseline |' : ''}`);
+    lines.push(`| --- | --- | --- | --- |${withBaseline ? ' --- |' : ''}`);
+    // New findings first, so known ones cannot push them out of the table.
+    const shown = [
+      ...result.findings.filter((finding) => finding.baselineState !== 'unchanged'),
+      ...result.findings.filter((finding) => finding.baselineState === 'unchanged'),
+    ].slice(0, 20);
+    for (const finding of shown) {
+      const location = finding.file === null ? 'repository' : `${finding.file}:${finding.line}:${finding.column}`;
+      const state = withBaseline ? ` ${finding.baselineState === 'unchanged' ? 'known' : 'new'} |` : '';
+      lines.push(
+        `| ${escapeSummaryCell(finding.severity)} | ${escapeSummaryCell(finding.ruleId)} | ${escapeSummaryCell(location)} | ${escapeSummaryCell(finding.message)} |${state}`,
+      );
+    }
+    if (result.findings.length > shown.length) {
+      lines.push('', `${result.findings.length - shown.length} more findings are in the full report.`);
+    }
+    lines.push('');
   }
-  if (result.findings.length > shown.length) {
-    lines.push('', `${result.findings.length - shown.length} more findings are in the full report.`);
+
+  const stale = result.baseline?.stale ?? [];
+  if (stale.length > 0) {
+    lines.push('Stale baseline entries:', '');
+    lines.push('| File | Rule | Recorded | Found |');
+    lines.push('| --- | --- | --- | --- |');
+    for (const entry of stale.slice(0, 20)) {
+      lines.push(
+        `| ${escapeSummaryCell(entry.file ?? 'repository')} | ${escapeSummaryCell(entry.ruleId)} | ${entry.count} | ${entry.matched} |`,
+      );
+    }
+    if (stale.length > 20) lines.push('', `${stale.length - 20} more stale entries are not shown.`);
+    lines.push('');
   }
-  lines.push('');
   return `${lines.join('\n')}\n`;
 }
 
@@ -349,13 +389,21 @@ async function performScan(inputs, cwd) {
     failOn: inputs.cliFailOn,
   };
 
+  const baseline =
+    inputs.baselinePath === null
+      ? null
+      : await loadBaseline(inputs.baselinePath, path.relative(inputs.workspace, inputs.baselinePath));
+
   const rules = await loadRulesForScan(configResult, inputs.extra.plugins);
-  const result = await scan({ root: inputs.scanTarget, config, rules });
+  // The rules go by the name of a file, so a link keeps the name it was given.
+  const root = inputs.targetIsFile ? inputs.requestedTarget : inputs.scanTarget;
+  const scanned = await scan({ root, config, rules });
+  const result = baseline === null ? scanned : applyBaseline(scanned, baseline);
   return { configResult, result };
 }
 
 function summarize(result) {
-  return `sentinel-lint: ${result.summary.findings} ${result.summary.findings === 1 ? 'finding' : 'findings'} in ${result.summary.filesScanned} ${result.summary.filesScanned === 1 ? 'file' : 'files'}`;
+  return `sentinel-lint: ${result.summary.findings} ${result.summary.findings === 1 ? 'finding' : 'findings'} in ${result.summary.filesScanned} ${result.summary.filesScanned === 1 ? 'file' : 'files'}${baselineCounts(result)}`;
 }
 
 function sarifReport(result, inputs) {
@@ -366,15 +414,15 @@ function sarifReport(result, inputs) {
     if (prefix !== '') {
       for (const run of log.runs) {
         for (const entry of run.results ?? []) {
-          const location = entry.locations?.[0]?.physicalLocation?.artifactLocation;
-          if (location !== undefined && typeof location.uri === 'string') {
-            location.uri = `${prefix}/${location.uri}`;
+          for (const place of [...(entry.locations ?? []), ...(entry.relatedLocations ?? [])]) {
+            const location = place.physicalLocation?.artifactLocation;
+            if (location !== undefined && typeof location.uri === 'string') location.uri = `${prefix}/${location.uri}`;
           }
         }
       }
     }
   }
-  return `${JSON.stringify(log, null, 2)}\n`;
+  return `${escapeJsonLog(JSON.stringify(log, null, 2))}\n`;
 }
 
 export async function runGitHubAction(env = process.env, io = {}) {
@@ -385,6 +433,7 @@ export async function runGitHubAction(env = process.env, io = {}) {
   let exitCode = EXIT_CODES.ok;
   let findingsCount = 0;
   let sarifOutput = '';
+  let complete = false;
 
   try {
     if (!isSupportedNodeVersion(process.versions.node)) {
@@ -394,12 +443,12 @@ export async function runGitHubAction(env = process.env, io = {}) {
     const inputs = await parseActionInputs(env, cwd);
     const { configResult, result } = await performScan(inputs, cwd);
     for (const warning of configResult.warnings) {
-      write(stderr, `sentinel-lint: warning: ${warning}\n`);
+      write(stderr, `sentinel-lint: warning: ${singleLine(warning)}\n`);
     }
 
     findingsCount = result.summary.findings;
-    const failing = result.findings.some((finding) => meetsThreshold(finding.severity, inputs.cliFailOn));
-    exitCode = failing ? EXIT_CODES.findings : EXIT_CODES.ok;
+    complete = result.complete;
+    exitCode = exitCodeFor(result, inputs.cliFailOn);
 
     const report =
       inputs.format === 'sarif'
@@ -412,8 +461,7 @@ export async function runGitHubAction(env = process.env, io = {}) {
           });
 
     if (inputs.format === 'sarif') {
-      await fs.mkdir(path.dirname(inputs.sarifFile), { recursive: true });
-      await fs.writeFile(inputs.sarifFile, report, 'utf8');
+      await writeReport(inputs.sarifFile, report);
       sarifOutput = inputs.sarifFile;
       write(stdout, `${summarize(result)}\nsentinel-lint: wrote SARIF report to ${inputs.sarifFile}\n`);
     } else {
@@ -421,15 +469,25 @@ export async function runGitHubAction(env = process.env, io = {}) {
       if (inputs.format === 'json' && !inputs.extra.quiet) write(stderr, `${summarize(result)}\n`);
     }
 
+    if (!result.complete) write(stderr, incompleteNotice(result));
+    else if (inputs.format === 'sarif') {
+      for (const diagnostic of result.diagnostics.slice(0, 10)) {
+        write(stderr, `sentinel-lint: ${singleLine(diagnostic.code)}: ${singleLine(diagnostic.message)}\n`);
+      }
+    }
+
     if (env.GITHUB_STEP_SUMMARY !== undefined && env.GITHUB_STEP_SUMMARY !== '') {
       await fs.appendFile(env.GITHUB_STEP_SUMMARY, buildStepSummary(result, inputs, exitCode), 'utf8');
     }
   } catch (error) {
     const usage =
-      error instanceof ActionInputError || error instanceof ConfigError || error instanceof PluginError;
+      error instanceof ActionInputError ||
+      error instanceof ConfigError ||
+      error instanceof PluginError ||
+      error instanceof BaselineError;
     exitCode = usage ? EXIT_CODES.usage : EXIT_CODES.internal;
     const message = error && error.message ? error.message : String(error);
-    write(stderr, `sentinel-lint: ${usage ? message : `internal error: ${error && error.stack ? error.stack : message}`}\n`);
+    write(stderr, `sentinel-lint: ${usage ? '' : 'internal error: '}${singleLine(usage ? message : (error && error.stack) || message)}\n`);
   }
 
   try {
@@ -437,9 +495,10 @@ export async function runGitHubAction(env = process.env, io = {}) {
       'sarif-file': sarifOutput,
       'findings-count': findingsCount,
       'exit-code': exitCode,
+      'scan-complete': complete,
     });
   } catch (error) {
-    write(stderr, `sentinel-lint: internal error: could not write GITHUB_OUTPUT: ${error.message}\n`);
+    write(stderr, `sentinel-lint: internal error: could not write GITHUB_OUTPUT: ${singleLine(error.message)}\n`);
     return EXIT_CODES.internal;
   }
 
