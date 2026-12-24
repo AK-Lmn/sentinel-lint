@@ -626,9 +626,10 @@ const tlsRejectUnauthorizedFalse = defineRule({
 // any other bracket, or shell=True. Import names are read from the masked
 // text, so an import in a comment or string does not count, and a bracketed
 // import may run over several lines. An import from another module is
-// consumed whole so its names are never read as a plain `import`.
+// consumed whole so its names are never read as a plain `import`, and
+// `def run(cmd, shell=True)` declares a function and calls nothing.
 const PYTHON_CALL_PART_RE =
-  /(?<![\w.])(?:from\s+subprocess\s+import\s+(?:\((?<fromBracket>[^()]*)\)|(?<fromLine>(?:[^\n;\\]|\\(?:\r?\n|.))*))|from\s+(?:[A-Za-z_][\w.]*|\.+[A-Za-z_][\w.]*|\.+)\s+import\s+(?:\([^()]*\)|(?:[^\n;\\]|\\(?:\r?\n|.))*)|import\s+(?<imports>(?:[^\n;\\]|\\(?:\r?\n|.))*)|(?<name>[A-Za-z_]\w*)\s*(?:\.\s*(?<attribute>[A-Za-z_]\w*)\s*)?\()|[()]|(?<![\w.])shell\s*=\s*True\b/g;
+  /(?<![\w.])(?:from\s+subprocess\s+import\s+(?:\((?<fromBracket>[^()]*)\)|(?<fromLine>(?:[^\n;\\]|\\(?:\r?\n|.))*))|from\s+(?:[A-Za-z_][\w.]*|\.+[A-Za-z_][\w.]*|\.+)\s+import\s+(?:\([^()]*\)|(?:[^\n;\\]|\\(?:\r?\n|.))*)|import\s+(?<imports>(?:[^\n;\\]|\\(?:\r?\n|.))*)|def\s+[A-Za-z_]\w*\s*\(|(?<name>[A-Za-z_]\w*)\s*(?:\.\s*(?<attribute>[A-Za-z_]\w*)\s*)?\()|[()]|(?<![\w.])shell\s*=\s*True\b/g;
 
 const SUBPROCESS_FUNCTIONS = new Set(['run', 'Popen', 'call', 'check_call', 'check_output']);
 const PYTHON_IMPORT_NAME_RE = /^([A-Za-z_]\w*|\*)(?:\s+as\s+([A-Za-z_]\w*))?$/;
@@ -717,7 +718,7 @@ function shellTrueCalls(masked) {
       }
     } else if (name !== undefined) {
       open.push({ index: match.index, name, attribute });
-    } else if (match[0] === '(') {
+    } else if (match[0].endsWith('(')) {
       open.push(null);
     } else if (match[0] === ')') {
       open.pop();

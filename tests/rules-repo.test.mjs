@@ -613,6 +613,7 @@ test('repo/python-subprocess-shell-true ignores a name that was not imported fro
     ].join('\n') + '\n',
     'not-a-function.py': 'from subprocess import PIPE as run\nrun(cmd, shell=True)\n',
     'plain.py': 'import subprocess\nsp.run(cmd, shell=True)\n',
+    'wrapper.py': 'from subprocess import call\n\nclass Tool:\n    def call(self, cmd, shell=True):\n        pass\n',
     'nested.py': 'from subprocess import run\nrun(build(shell=True))\nrun(cmd, shell=False)\n',
   });
   assert.equal(byRule(result, 'repo/python-subprocess-shell-true').length, 0);
