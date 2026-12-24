@@ -74,6 +74,48 @@ function isLikelyEmojiJoin(text, index) {
   return isEmojiish(before) && isEmojiish(after);
 }
 
+/**
+ * Scripts whose letters join and whose spelling needs U+200C or U+200D:
+ * the Arabic script family, the Indic blocks and Myanmar. Small explicit
+ * ranges, no dependency. Letters inside one block dominate these ranges, and
+ * the joining marks only ever sit between letters of the same script.
+ */
+function isJoiningScriptLetter(codePoint) {
+  return (
+    (codePoint >= 0x0600 && codePoint <= 0x06ff) ||
+    (codePoint >= 0x0750 && codePoint <= 0x077f) ||
+    (codePoint >= 0x08a0 && codePoint <= 0x08ff) ||
+    (codePoint >= 0x0700 && codePoint <= 0x074f) ||
+    (codePoint >= 0x0900 && codePoint <= 0x097f) ||
+    (codePoint >= 0x0980 && codePoint <= 0x09ff) ||
+    (codePoint >= 0x0a00 && codePoint <= 0x0a7f) ||
+    (codePoint >= 0x0a80 && codePoint <= 0x0aff) ||
+    (codePoint >= 0x0b00 && codePoint <= 0x0b7f) ||
+    (codePoint >= 0x0b80 && codePoint <= 0x0bff) ||
+    (codePoint >= 0x0c00 && codePoint <= 0x0c7f) ||
+    (codePoint >= 0x0c80 && codePoint <= 0x0cff) ||
+    (codePoint >= 0x0d00 && codePoint <= 0x0d7f) ||
+    (codePoint >= 0x0d80 && codePoint <= 0x0dff) ||
+    (codePoint >= 0x1000 && codePoint <= 0x109f) ||
+    (codePoint >= 0x1800 && codePoint <= 0x18af) ||
+    (codePoint >= 0xfb50 && codePoint <= 0xfdff) ||
+    (codePoint >= 0xfe70 && codePoint <= 0xfeff)
+  );
+}
+
+/**
+ * U+200C and U+200D between two letters of a joining script are orthography,
+ * not hidden text: Persian words keep their parts apart with a non-joiner and
+ * Indic consonant clusters are shaped with the joiner. At a word edge, or
+ * beside Latin letters, digits, punctuation or code, the same characters have
+ * no spelling job and stay reportable.
+ */
+function isJoiningScriptSpelling(text, index) {
+  const before = codePointBefore(text, index);
+  const after = text.codePointAt(index + 1) ?? -1;
+  return isJoiningScriptLetter(before) && isJoiningScriptLetter(after);
+}
+
 function unicodeName(codePoint) {
   return `U+${codePoint.toString(16).toUpperCase().padStart(4, '0')}`;
 }
@@ -95,7 +137,9 @@ export function hiddenUnicodeMatches(text) {
     } else if (codePoint === 0xfeff && index > 0) {
       matches.push({ index, codePoint, kind: 'bom' });
     } else if (isZeroWidthControl(codePoint)) {
-      if (!(codePoint === 0x200d && isLikelyEmojiJoin(text, index))) {
+      const joinerSpelling = (codePoint === 0x200c || codePoint === 0x200d) && isJoiningScriptSpelling(text, index);
+      const emojiJoin = codePoint === 0x200d && isLikelyEmojiJoin(text, index);
+      if (!joinerSpelling && !emojiJoin) {
         matches.push({ index, codePoint, kind: 'zero-width' });
       }
     }
@@ -324,10 +368,98 @@ const DATA_FLAG_RE =
 // Short flags of curl may share one dash, as in -sSd. Case matters here.
 const CLUSTERED_DATA_FLAG_RE = /(?:^|\s)-[sSfLkvigGnNqRO0-9]{1,20}[dFT](?=[\s@"'$]|$)/;
 const SENSITIVE_REFERENCE_RE =
-  /(?:\$\{?[A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API[_-]?KEY|PRIVATE[_-]?KEY)[A-Za-z0-9_]*\}?|~\/\.ssh(?:\/|\b)|(?:^|[\s"'`=|])\.env(?:\b|$)|[@/<]\.env\b(?!\.(?:example|sample|template|dist)\b)|\bid_(?:rsa|ed25519|ecdsa)\b)/i;
+  /(?:\$\{?[A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API[_-]?KEY|PRIVATE[_-]?KEY)[A-Za-z0-9_]*\}?|~\/\.ssh(?:\/|\b)|~\/\.aws(?:\/|\b)|(?:^|[\s"'`=|])\.env(?:\b|$)|[@/<]\.env\b(?!\.(?:example|sample|template|dist)\b)|\bid_(?:rsa|ed25519|ecdsa)\b)/i;
+
+const AUTH_HEADER_NAME_RE = /^\s*['"]?(?:authorization|x[-_]?api[-_]?key|api[-_]?key|apikey)\s*:/i;
+
+/**
+ * Whitespace separated tokens of one shell-ish line, positions kept. Quotes
+ * and backslashes only decide where a token ends; nothing is interpreted.
+ */
+function shellishTokens(line) {
+  const tokens = [];
+  let index = 0;
+  while (index < line.length) {
+    const char = line[index];
+    if (char === ' ' || char === '\t') {
+      index += 1;
+      continue;
+    }
+    const start = index;
+    while (index < line.length) {
+      const current = line[index];
+      if (current === '\\' && index + 1 < line.length) {
+        index += 2;
+        continue;
+      }
+      if (current === '"' || current === "'") {
+        const quote = current;
+        index += 1;
+        while (index < line.length && line[index] !== quote) {
+          if (quote === '"' && line[index] === '\\' && index + 1 < line.length) {
+            index += 2;
+            continue;
+          }
+          index += 1;
+        }
+        if (index < line.length) index += 1;
+        continue;
+      }
+      if (current === ' ' || current === '\t' || current === '|' || current === ';' || current === '&') break;
+      index += 1;
+    }
+    if (index === start) {
+      index += 1;
+      continue;
+    }
+    tokens.push({ start, end: index });
+  }
+  return tokens;
+}
+
+/**
+ * Blank the values of authorization shaped headers. The credential of the
+ * service a request is for belongs in its Authorization or x-api-key header;
+ * that is how every API is called and it is not exfiltration. Masking keeps
+ * positions, so findings still point at the original line. Any other header
+ * name keeps its value visible: a credential in X-Api-Secret or a custom
+ * header is not obviously the service's own and stays reported.
+ */
+function maskAuthHeaderValues(line) {
+  const tokens = shellishTokens(line);
+  const chars = line.split('');
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    const text = line.slice(token.start, token.end);
+    let span = null;
+    if (text === '-H' || text === '--header') {
+      const value = tokens[index + 1];
+      if (value !== undefined && value.start >= token.end) span = { start: value.start, end: value.end };
+    } else if (text.startsWith('--header=')) {
+      span = { start: token.start + '--header='.length, end: token.end };
+    }
+    if (span === null) continue;
+    const valueText = line.slice(span.start, span.end);
+    if (!AUTH_HEADER_NAME_RE.test(valueText)) continue;
+    for (let position = span.start; position < span.end; position += 1) chars[position] = ' ';
+  }
+  return chars.join('');
+}
+
+/** A credential reference inside the query part of one request token. */
+function sensitiveInQueryString(line) {
+  for (const token of shellishTokens(line)) {
+    const text = line.slice(token.start, token.end);
+    const query = text.indexOf('?');
+    if (query !== -1 && SENSITIVE_REFERENCE_RE.test(text.slice(query + 1))) return true;
+  }
+  return false;
+}
 
 function sendsSensitiveData(text) {
-  return (DATA_FLAG_RE.test(text) || CLUSTERED_DATA_FLAG_RE.test(text)) && SENSITIVE_REFERENCE_RE.test(text);
+  const masked = maskAuthHeaderValues(text);
+  if ((DATA_FLAG_RE.test(masked) || CLUSTERED_DATA_FLAG_RE.test(masked)) && SENSITIVE_REFERENCE_RE.test(masked)) return true;
+  return sensitiveInQueryString(masked);
 }
 
 /** Position of the upload command that sends a credential, or -1. */

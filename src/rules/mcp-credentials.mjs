@@ -10,6 +10,7 @@ import { getEntries, getMembers, stringValue } from '../json-pos.mjs';
 import {
   arrayStrings,
   findTokenMatches,
+  isObviousNonSecret,
   isPlaceholderSecret,
   isSecretishName,
   looksLikePathOrEndpoint,
@@ -87,6 +88,8 @@ export function collectMcpCredentials(server) {
     for (const entry of getEntries(env.value)) {
       const value = stringValue(entry.value);
       if (value === null) continue;
+      // A documented example or a self describing placeholder is never a leak.
+      if (isObviousNonSecret(value)) continue;
       // A real token stays a leak next to a template, or as its default.
       const tokenKind = tokenKindOf(value);
       if (tokenKind === null && !hasConnectionPassword(value)) {
@@ -101,6 +104,7 @@ export function collectMcpCredentials(server) {
     for (const entry of getEntries(headers.value)) {
       const value = stringValue(entry.value);
       if (value === null) continue;
+      if (isObviousNonSecret(value)) continue;
       const tokenKind = tokenKindOf(value);
       if (tokenKind === null && (!HEADER_NAME_RE.test(entry.key) || isPlaceholderSecret(value) || isTemplated(value))) continue;
       found.push({ place: 'header', name: entry.key, node: entry.value, tokenKind, value });

@@ -133,6 +133,83 @@ export function arrayStrings(arrayNode) {
  * Values that are clearly not literal secrets: empty strings, environment
  * references, CLI style placeholders and obvious dummy values.
  */
+const AWS_DOCUMENTED_EXAMPLES = new Set(['AKIAIOSFODNN7EXAMPLE', 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY']);
+
+/** A long unseparated run that mixes cases and digits reads as a real secret. */
+function looksRandomEncoded(value) {
+  let run = 0;
+  let lower = false;
+  let upper = false;
+  let digit = false;
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    const isLower = code >= 97 && code <= 122;
+    const isUpper = code >= 65 && code <= 90;
+    const isDigit = code >= 48 && code <= 57;
+    if (isLower || isUpper || isDigit || code === 43 || code === 47) {
+      run += 1;
+      lower = lower || isLower;
+      upper = upper || isUpper;
+      digit = digit || isDigit;
+      if (run >= 16 && lower && upper && digit) return true;
+      continue;
+    }
+    run = 0;
+    lower = false;
+    upper = false;
+    digit = false;
+  }
+  return false;
+}
+
+/** One repeated character after a known token prefix, as in "sk-xxxx". */
+const REPEATED_SAMPLE_RE = /^(?:sk|pk|ghp|gho|ghu|ghs|ghr|xox[baprs]?)[-_]([A-Za-z0-9])\1{2,}$/i;
+
+/** A word that describes itself as a placeholder rather than a value. */
+const SELF_DESCRIBING_RE = /^(?:(?:add|insert|put|paste|enter|use)[-_ ])?your[-_ ]|^(?:replace[-_ ]with|fill[-_ ]in|change[-_ ]me)|(?:^|[-_ ])(?:placeholder|not[-_ ]a[-_ ]real)(?:[-_ ]|$)/i;
+
+function isSelfDescribingPlaceholder(value) {
+  return SELF_DESCRIBING_RE.test(value) && !looksRandomEncoded(value);
+}
+
+const LOCAL_HOST_ONLY_RE = /^(?:[A-Za-z][A-Za-z0-9+.-]*:\/\/)?(?:localhost|127(?:\.\d+){3}|0\.0\.0\.0|\[::1\]|host\.docker\.internal)(?::\d+)?(?:\/\S*)?$/i;
+
+/**
+ * A localhost or loopback URL that carries no password. Anything with a
+ * userinfo password, even against localhost, keeps its day in court.
+ */
+function isLocalhostWithoutPassword(value) {
+  if (value.length === 0) return false;
+  let rest = value;
+  const schemeEnd = rest.indexOf('://');
+  if (schemeEnd !== -1) rest = rest.slice(schemeEnd + 3);
+  const at = rest.indexOf('@');
+  if (at !== -1) {
+    if (rest.slice(0, at).includes(':')) return false;
+    rest = rest.slice(at + 1);
+  }
+  return LOCAL_HOST_ONLY_RE.test(rest);
+}
+
+/**
+ * Values that carry no secret no matter the variable name: self describing
+ * placeholders, repeated character samples after a known prefix, the pair AWS
+ * prints in its own documentation, localhost URLs without a password and plain
+ * booleans. A random looking value that merely ends in such a word is not one
+ * of them and keeps being reported.
+ */
+export function isObviousNonSecret(value) {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return true;
+  if (/^(?:true|false)$/i.test(trimmed)) return true;
+  if (/^\[your[-_ ][^\]]*\]$/i.test(trimmed)) return true;
+  if (AWS_DOCUMENTED_EXAMPLES.has(trimmed)) return true;
+  if (REPEATED_SAMPLE_RE.test(trimmed)) return true;
+  if (isSelfDescribingPlaceholder(trimmed)) return true;
+  return isLocalhostWithoutPassword(trimmed);
+}
+
 export function isPlaceholderSecret(value) {
   if (typeof value !== 'string') return true;
   const trimmed = value.trim();
@@ -140,10 +217,11 @@ export function isPlaceholderSecret(value) {
   if (/^\$(?:\{[A-Za-z_][A-Za-z0-9_]*(?::[^}]*)?\}|[A-Za-z_][A-Za-z0-9_]*)$/.test(trimmed)) return true;
   if (/^\$\{\{.*\}\}$/.test(trimmed)) return true;
   if (/^<[^>]*>$/.test(trimmed)) return true;
+  if (/^\[your[-_ ][^\]]*\]$/i.test(trimmed)) return true;
   if (/^(?:changeme|change-me|replace[-_ ]?me|your[-_ ].*|example|placeholder|redacted|dummy|none|null|todo|tbd|x{3,}|\*+)$/i.test(trimmed)) {
     return true;
   }
-  return false;
+  return isObviousNonSecret(trimmed);
 }
 
 /**

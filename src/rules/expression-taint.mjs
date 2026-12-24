@@ -452,7 +452,7 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
   }
 
   finishWord();
-  return tokens;
+  return markTestRegions(tokens);
 }
 
 function lineMap(text) {
@@ -684,6 +684,106 @@ function collectFunctionBodyWords(tokens) {
     index = Math.max(index, end);
   }
   return marked;
+}
+
+const TEST_BINARY_OPERATORS = new Set(['==', '!=', '=~', '=', '-eq', '-ne', '-lt', '-le', '-gt', '-ge', '<', '>']);
+// The numeric comparisons coerce both operands to arithmetic values, quoted
+// or not, and arithmetic evaluation expands array subscripts recursively:
+// x[$(cmd)] in the operand is command execution. The string operators only
+// ever read their operands as data.
+const TEST_ARITHMETIC_OPERATORS = new Set(['-eq', '-ne', '-lt', '-le', '-gt', '-ge']);
+const TEST_CONTROL_KEYWORDS = new Set(['then', 'do', 'else', 'elif', 'if', 'while', 'until', '!', 'time', '{']);
+const TEST_REGION_SEPARATORS = new Set(['newline', ';', ';;', '&', '&&', '||', '|', '(', ')']);
+
+function operatorAsWord(token) {
+  const word = {
+    type: 'word',
+    start: token.start,
+    end: token.end,
+    parts: [makeLiteral(token.operator, token.start, token.end)],
+    hadQuote: false,
+    hadEscape: false,
+    testRegion: true,
+  };
+  word.text = token.operator;
+  return word;
+}
+
+/**
+ * Join `[[ ... ]]` test expressions into single commands. The plain lexer
+ * reads `[[` as a command word and `&&` or `||` inside the test as command
+ * separators, which moves later operands into command position. One forward
+ * pass: inside a region every operator becomes a plain word, because test
+ * syntax has no shell separators. An unclosed region simply runs to the end
+ * of the script, which is no worse than reading it as separate commands.
+ */
+function markTestRegions(tokens) {
+  const out = [];
+  let atCommandPosition = true;
+  let inTest = false;
+  for (const token of tokens) {
+    if (inTest) {
+      if (token.type === 'word' && unquotedStaticWordText(token) === ']]') {
+        token.testRegion = true;
+        out.push(token);
+        inTest = false;
+        atCommandPosition = true;
+        continue;
+      }
+      if (token.type === 'operator') {
+        if (token.operator === 'newline') continue;
+        out.push(operatorAsWord(token));
+        continue;
+      }
+      token.testRegion = true;
+      out.push(token);
+      continue;
+    }
+    if (token.type === 'operator') {
+      if (TEST_REGION_SEPARATORS.has(token.operator)) atCommandPosition = true;
+      out.push(token);
+      continue;
+    }
+    if (atCommandPosition && unquotedStaticWordText(token) === '[[') {
+      inTest = true;
+      token.testRegion = true;
+      out.push(token);
+      atCommandPosition = false;
+      continue;
+    }
+    if (atCommandPosition && TEST_CONTROL_KEYWORDS.has(staticWordText(token) ?? '')) {
+      atCommandPosition = true;
+    } else if (assignmentInfo(token) === null) {
+      atCommandPosition = false;
+    }
+    out.push(token);
+  }
+  return out;
+}
+
+/**
+ * Operand roles inside one `[[ ... ]]` command, by word index. The word after
+ * a binary operator is the right side, where an unquoted expansion becomes a
+ * pattern, a regex or an arithmetic operand. The word after unary `-v` is read
+ * as a variable name, and array subscripts in it are evaluated even quoted.
+ */
+function testCommandRoles(words) {
+  const roles = new Map();
+  for (let index = 0; index < words.length; index += 1) {
+    const text = staticWordText(words[index]);
+    if (text === null) continue;
+    if (TEST_ARITHMETIC_OPERATORS.has(text)) {
+      if (index > 0 && !roles.has(index - 1)) roles.set(index - 1, 'arith-operand');
+      if (index + 1 < words.length && !roles.has(index + 1)) roles.set(index + 1, 'arith-operand');
+      continue;
+    }
+    if (TEST_BINARY_OPERATORS.has(text) || text === '-v') {
+      if (index + 1 < words.length && !roles.has(index + 1)) {
+        roles.set(index + 1, text === '-v' ? 'v-operand' : 'rhs');
+      }
+    }
+  }
+  return roles;
 }
 
 function splitSimpleCommands(tokens) {
@@ -926,10 +1026,124 @@ function firstTaintedUseInAssignment(word, state, context) {
   return { use: scanParts(word.parts, 0), incomplete };
 }
 
+const PASSTHROUGH_COMMANDS = new Set(['echo', 'printf', 'cat', 'tr', 'sed', 'cut', 'head', 'awk']);
+
+function commandStaticBaseName(words) {
+  for (const word of words) {
+    if (assignmentInfo(word) !== null) continue;
+    const text = staticWordText(word);
+    if (text === null) return null;
+    return commandBaseName(text);
+  }
+  return null;
+}
+
+function partsTaintedUse(parts, state, context, depth) {
+  for (const part of parts) {
+    if (!chargeAnalysisWork(context, 1)) return { use: null, incomplete: true };
+    if (part.kind === 'var') {
+      const provenance = state.get(part.name);
+      if (provenance !== undefined) return { use: { part, provenance }, incomplete: false };
+      continue;
+    }
+    if (part.kind === 'substitution' && depth < 8) {
+      const nested = tokensTaintedUse(part.tokens, state, context, depth + 1);
+      if (nested.use !== null || nested.incomplete) return nested;
+    }
+  }
+  return { use: null, incomplete: false };
+}
+
+function tokensTaintedUse(tokens, state, context, depth) {
+  for (const token of tokens) {
+    if (token.type !== 'word') continue;
+    const found = partsTaintedUse(token.parts, state, context, depth);
+    if (found.use !== null || found.incomplete) return found;
+  }
+  return { use: null, incomplete: false };
+}
+
+/**
+ * Whether one command substitution passes attacker text into its own output.
+ * echo, printf, cat, tr, sed, cut, head and awk reshape their input, so the
+ * output still is the input. Everything else (gh api, jq reading fixed files,
+ * git, date, ...) produces its own data: the tainted text only selects what is
+ * fetched, so the output is weakly tainted at most.
+ */
+function substitutionTaintLevel(part, state, context) {
+  let level = null;
+  let incomplete = false;
+  let firstUse = null;
+  const commands = splitSimpleCommands(part.tokens);
+  for (const command of commands) {
+    const words = [];
+    const scanItems = [];
+    for (const item of command) {
+      if (item.type === 'word') words.push(item.word);
+      if (item.word !== undefined) scanItems.push(item.word);
+    }
+    for (const word of scanItems) {
+      const found = partsTaintedUse(word.parts, state, context, 0);
+      if (found.incomplete) incomplete = true;
+      if (found.use === null) continue;
+      if (firstUse === null) firstUse = found.use;
+      const name = commandStaticBaseName(words);
+      if (name !== null && PASSTHROUGH_COMMANDS.has(name) && found.use.provenance.weak !== true) {
+        return { level: 'full', use: found.use, incomplete };
+      }
+      level = 'weak';
+    }
+  }
+  return { level, use: firstUse, incomplete };
+}
+
+/**
+ * How the value of one assignment is tainted. A use of the tainted text
+ * outside any command substitution, or inside a pass-through command, copies
+ * the text itself (full). A use inside any other command substitution only
+ * steers what that command fetches or computes (weak), so later data reads of
+ * the copy are not attacker controlled, while command words, eval, shell -c,
+ * redirections and shell-fed heredocs stay reported.
+ */
+function assignmentTaintLevel(word, state, context) {
+  let level = null;
+  let firstUse = null;
+  let incomplete = false;
+  for (const part of word.parts) {
+    if (!chargeAnalysisWork(context, 1)) {
+      incomplete = true;
+      break;
+    }
+    if (part.kind === 'var') {
+      const provenance = state.get(part.name);
+      if (provenance === undefined) continue;
+      if (firstUse === null) firstUse = { part, provenance };
+      if (provenance.weak !== true) {
+        level = 'full';
+        break;
+      }
+      level = 'weak';
+      continue;
+    }
+    if (part.kind === 'substitution') {
+      const nested = substitutionTaintLevel(part, state, context);
+      if (nested.incomplete) incomplete = true;
+      if (nested.use !== null && firstUse === null) firstUse = nested.use;
+      if (nested.level === 'full') {
+        level = 'full';
+        break;
+      }
+      if (nested.level === 'weak') level = 'weak';
+    }
+  }
+  if (incomplete && level === null && firstUse !== null) level = 'full';
+  return { level, use: firstUse, incomplete };
+}
+
 function propagateAssignment(word, state, scanState, canClear, context, clearName, keep, noteTaintAddition = null) {
   const assignment = assignmentInfo(word);
   if (assignment === null) return false;
-  const scan = firstTaintedUseInAssignment(word, scanState, context);
+  const scan = assignmentTaintLevel(word, scanState, context);
   if (scan.use === null) {
     const hasSubstitution = word.parts.some((part) => part.kind === 'substitution');
     if (canClear && scan.incomplete !== true && !hasSubstitution) clearName(assignment.name);
@@ -942,6 +1156,7 @@ function propagateAssignment(word, state, scanState, canClear, context, clearNam
     copyName: assignment.name,
     copyStart: word.start,
     copyEnd: word.end,
+    weak: scan.level === 'weak' || scan.use.provenance.weak === true,
   });
   if (noteTaintAddition !== null) noteTaintAddition(assignment.name);
   return true;
@@ -1366,6 +1581,14 @@ function analyzeTokens(tokens, state, events, context) {
     const wordIndexes = new Map(words.map((word, index) => [word, index]));
     const classification = command.classification ?? classifyCommand(words);
     const resolved = commandResolution(words, classification);
+    const isDoubleBracketTest = words.some((word) => word.testRegion === true && unquotedStaticWordText(word) === '[[');
+    const testRoles = isDoubleBracketTest ? testCommandRoles(words) : null;
+    const bracketVOperands = new Set();
+    if (!isDoubleBracketTest && (resolved.baseName === '[' || resolved.baseName === 'test')) {
+      for (let index = 0; index < words.length; index += 1) {
+        if (staticWordText(words[index]) === '-v' && index + 1 < words.length) bracketVOperands.add(index + 1);
+      }
+    }
     const canClearTaint = context.taintClearingEnabled !== false && command.executionCertain !== false && classification.identityCertain === true;
     const preCommandState = new PreCommandState(state);
     const keep = (name) => preCommandState.keep(name);
@@ -1434,6 +1657,20 @@ function analyzeTokens(tokens, state, events, context) {
         if (part.kind !== 'var') continue;
         const provenance = preCommandState.get(part.name);
         if (provenance === undefined || assignmentContext) continue;
+        if (testRoles !== null) {
+          const role = testRoles.get(wordIndex);
+          // Quoting does not help an arithmetic operand: it is coerced either
+          // way. Weakly tainted copies stay quiet everywhere in a test, since
+          // the output of a fetching command is not attacker text.
+          if (provenance.weak !== true && (role === 'arith-operand' || role === 'v-operand' || (role === 'rhs' && part.quoted === 'unquoted'))) {
+            addEvent(events, part, provenance, 'test-expansion', null);
+          }
+          continue;
+        }
+        if (bracketVOperands.has(wordIndex)) {
+          if (provenance.weak !== true) addEvent(events, part, provenance, 'test-expansion', null);
+          continue;
+        }
         const dangerousEval = candidates.find((candidate) => (
           wordIndex > candidate.effectiveIndex &&
           (candidate.commandName === 'eval' || candidate.commandName === 'source' || candidate.commandName === '.')
@@ -1443,7 +1680,7 @@ function analyzeTokens(tokens, state, events, context) {
           addEvent(events, part, provenance, 'dangerous-consumer', dangerousEval?.commandName ?? shellConsumer);
         } else if (commandWordIndexes.has(wordIndex)) {
           addEvent(events, part, provenance, 'command-word');
-        } else if (part.quoted === 'unquoted') {
+        } else if (part.quoted === 'unquoted' && provenance.weak !== true) {
           addEvent(events, part, provenance, 'unquoted');
         }
       }

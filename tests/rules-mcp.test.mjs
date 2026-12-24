@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { byRule, scanTree } from './helpers.mjs';
 
-const TOKEN = `ghp_${'A'.repeat(36)}`;
+const TOKEN = `ghp_u8jzPde0IgxLd6GncfBAepfJBd0Kh8oOOL8d`;
 
 function manifest(serverBody) {
   return {
@@ -322,4 +322,23 @@ test('mcp/shell-command-wrapper allows direct interpreters and binaries', async 
     );
     assert.equal(byRule(result, 'mcp/shell-command-wrapper').length, 0, command);
   }
+});
+
+test('mcp/plaintext-secret ignores self describing placeholders and localhost endpoints', async (t) => {
+  for (const value of [
+    'your-openai-api-key',
+    'ADD_YOUR_API_KEY_HERE',
+    'ghp_PLACEHOLDER_NOT_A_REAL_TOKEN',
+    'AKIAIOSFODNN7EXAMPLE',
+    'sk-xxxxxxxxxxxx',
+    '[your-project-id]',
+  ]) {
+    const result = await scanTree(t, manifest(envServer('API_TOKEN', value)));
+    assert.equal(byRule(result, 'mcp/plaintext-secret').length, 0, value);
+  }
+});
+
+test('mcp/plaintext-secret still flags random looking values ending in placeholder words', async (t) => {
+  const result = await scanTree(t, manifest(envServer('API_TOKEN', 'x7F2k9dLm4pQ8wRtZ1yU5vBn3placeholder')));
+  assert.equal(byRule(result, 'mcp/plaintext-secret').length, 1);
 });

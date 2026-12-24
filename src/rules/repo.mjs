@@ -10,6 +10,7 @@ import {
   findTokenMatches,
   getMcpServers,
   isMcpConfigFile,
+  isObviousNonSecret,
   looksLikePlaceholderLine,
   placeholderContext,
   positionAt,
@@ -422,6 +423,23 @@ const childProcessInjection = defineRule({
   },
 });
 
+const README_NAME_RE = /^readme(?:\.(?:md|markdown|mdown|mkd|rst|txt|adoc|asciidoc))?$/i;
+const SECURITY_DISCLOSURE_RE =
+  /report(?:ing|s)?\s+(?:a\s+)?(?:security\s+)?vulnerabilit|security\s+polic|responsible\s+disclosure|coordinated\s+disclosure|report(?:ing|s)?\s+(?:a\s+)?security\s+(?:issue|bug|problem|concern)|security\s+contact/i;
+const SECURITY_HEADING_RE = /^\s{0,3}#{1,6}\s+security\b/im;
+const SECURITY_RST_HEADING_RE = /^security[ \t]*\n[=\-~^"#*]{3,}[ \t]*$/im;
+
+/**
+ * A README that documents how to report a vulnerability is a disclosure
+ * policy, whether it does so in a security section or in a sentence. Section
+ * headings in markdown and the disclosure phrases usual in both markdown and
+ * reStructuredText both count.
+ */
+function readmeHasSecurityDisclosure(text) {
+  if (SECURITY_HEADING_RE.test(text) || SECURITY_RST_HEADING_RE.test(text)) return true;
+  return SECURITY_DISCLOSURE_RE.test(text);
+}
+
 const missingSecurityPolicy = defineRule({
   id: 'repo/missing-security-policy',
   title: 'Repository has no SECURITY.md disclosure policy',
@@ -437,10 +455,14 @@ const missingSecurityPolicy = defineRule({
     const present = ctx.paths.some((filePath) => candidates.has(filePath.toLowerCase()));
     if (present) return [];
 
-    const readme = ctx.paths.find((filePath) => /^readme\.(?:md|markdown)$/i.test(filePath));
+    const readme = ctx.paths.find((filePath) => README_NAME_RE.test(filePath));
+    if (readme !== undefined) {
+      const text = ctx.read(readme);
+      if (text !== null && readmeHasSecurityDisclosure(text)) return [];
+    }
     return [
       {
-        file: readme ?? null,
+        file: readme ?? '.',
         line: 1,
         column: 1,
         message:
@@ -470,6 +492,7 @@ function isDotenvPlaceholder(rawValue) {
   if (/^\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)$/.test(value)) {
     return true;
   }
+  if (isObviousNonSecret(value)) return true;
 
   return false;
 }
