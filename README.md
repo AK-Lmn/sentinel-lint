@@ -122,6 +122,7 @@ To see findings in the Security tab of your repository, follow the
 | [`container/compose-pid-ipc-host`](docs/rules.md#containercompose-pid-ipc-host) | error | Compose service sets `pid: host` or `ipc: host` |
 | [`k8s/privileged-container`](docs/rules.md#k8sprivileged-container) | critical | Kubernetes container sets `privileged: true` or passes `--privileged` |
 | [`k8s/host-network-enabled`](docs/rules.md#k8shost-network-enabled) | error | Kubernetes pod spec sets `hostNetwork`, `hostPID` or `hostIPC` to `true` |
+| [`k8s/share-process-namespace`](docs/rules.md#k8sshare-process-namespace) | warning | Kubernetes pod spec shares its process namespace across containers |
 | [`k8s/allow-privilege-escalation`](docs/rules.md#k8sallow-privilege-escalation) | error | Kubernetes container security context sets `allowPrivilegeEscalation: true` |
 | [`k8s/run-as-root-user`](docs/rules.md#k8srun-as-root-user) | error | Kubernetes security context sets `runAsUser: 0` or `runAsNonRoot: false` |
 | [`k8s/host-path-volume`](docs/rules.md#k8shost-path-volume) | error | Kubernetes pod mounts a path of its node with a `hostPath` volume |
