@@ -15,6 +15,7 @@ import { EXIT_CODES, run } from '../src/cli.mjs';
 import { scan } from '../src/engine.mjs';
 import { formatJson, formatSarif, formatTerminal } from '../src/reporters/index.mjs';
 import { defineRule } from '../src/rule-api.mjs';
+import { loadBuiltinRules } from '../src/rules/index.mjs';
 import { walkRepository } from '../src/walk.mjs';
 import { makeTree, scanTree } from './helpers.mjs';
 
@@ -280,3 +281,39 @@ test('a config key cannot write a command into the log', async (t) => {
   assert.equal(failed.code, EXIT_CODES.usage);
   assert.equal(failed.stderr.split('\n').some((line) => line.startsWith('::')), false);
 });
+
+const LONG = 'x'.repeat(100_000);
+const DEEP_JSON = `{"a": ${'['.repeat(5000)}${']'.repeat(5000)}}`;
+// Files that reach a limit of a reader that several rules share.
+const LIMITED = {
+  workflow: { [WORKFLOW]: `on: push\njobs:\n  pad:\n    steps:\n      - run: &s "${LONG}"\n${'      - run: *s\n'.repeat(45)}  late:\n    permissions: write-all\n    steps: [{run: a}]\n` },
+  'workflow that is too large': { [WORKFLOW]: `on: push\n${'#\n'.repeat(200_001)}permissions: write-all\n` },
+  compose: { 'compose.yml': `x: ${'['.repeat(3000)}${']'.repeat(3000)}\nservices: {a: {privileged: true}}\n` },
+  kubernetes: { 'k8s/a.yaml': `x: ${'['.repeat(3000)}${']'.repeat(3000)}\nsecurityContext: {privileged: true}\n` },
+  'Helm template': { 'k8s/a.yaml': `{{ if a }}x: ${'['.repeat(3000)}${']'.repeat(3000)}{{ end }}\nsecurityContext: {privileged: true}\n` },
+  mcp: { 'mcp.json': DEEP_JSON },
+  npm: { 'package.json': DEEP_JSON },
+};
+const RULE_IDS = loadBuiltinRules().map((rule) => rule.id);
+const WORKFLOW_RULES = /^(?:actions|chain)\//;
+const COMPOSE_RULES = /^container\/(?:privileged-mode|host-network|docker-socket-mount)$/;
+const READ_BY = {
+  workflow: WORKFLOW_RULES,
+  'workflow that is too large': WORKFLOW_RULES,
+  compose: COMPOSE_RULES,
+  kubernetes: /^k8s\//,
+  'Helm template': /^k8s\//,
+  mcp: /^mcp\//,
+  npm: /^supply-chain\/(?:lifecycle-script|git-url-dependency)$/,
+};
+
+for (const [name, tree] of Object.entries(LIMITED)) {
+  test(`a limit is reported whichever single rule is on: ${name}`, async (t) => {
+    const root = await makeTree(t, tree);
+    for (const id of RULE_IDS.filter((entry) => READ_BY[name].test(entry))) {
+      const result = await scan({ root, config: { rules: Object.fromEntries(RULE_IDS.filter((other) => other !== id).map((other) => [other, 'off'])) } });
+      assert.equal(result.complete, false, id);
+      assert.ok(result.incomplete.every((entry) => entry.message.startsWith(`${Object.keys(tree)[0]}: `)), id);
+    }
+  });
+}

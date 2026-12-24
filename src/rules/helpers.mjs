@@ -6,6 +6,7 @@
  */
 
 import { getMembers, parseJsonDocument } from '../json-pos.mjs';
+import { noteLimit } from '../limits.mjs';
 
 const MCP_BASENAMES = new Set([
   'mcp.json',
@@ -50,13 +51,15 @@ let parsedDocument = null;
  * Parse a document and return a discriminated result instead of throwing.
  */
 export function tryParseJson(text) {
-  if (text === parsedText) return parsedDocument;
-  try {
-    parsedDocument = { ok: true, root: parseJsonDocument(text) };
-  } catch (error) {
-    parsedDocument = { ok: false, error };
+  if (text !== parsedText) {
+    try {
+      parsedDocument = { ok: true, root: parseJsonDocument(text) };
+    } catch (error) {
+      parsedDocument = { ok: false, error };
+    }
+    parsedText = text;
   }
-  parsedText = text;
+  if (parsedDocument.error?.limit === true) noteLimit('json-depth-limit', `${parsedDocument.error.message}; the file was not checked`);
   return parsedDocument;
 }
 

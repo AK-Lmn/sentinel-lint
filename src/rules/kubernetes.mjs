@@ -124,6 +124,9 @@ export const privilegedContainerRule = defineRule({
     // also read without treating them as template actions.
     const readings = manifest.errors.length === 0 || !ctx.text.includes('{{') ? [manifest] : [];
     if (ctx.text.includes('{{')) readings.push(readYaml(maskHelmActions(ctx.text)));
+    if (readings.some((yaml) => yaml.truncated)) {
+      ctx.diagnostic?.('yaml-work-limit', `${ctx.path}: YAML reader limit reached; later content was not analyzed`);
+    }
 
     const findings = [];
     const seen = new Set();

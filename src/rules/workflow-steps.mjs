@@ -8,6 +8,7 @@
  * Pure module: no file system, process or network access.
  */
 
+import { noteLimit } from '../limits.mjs';
 import { EMPTY_SCOPE, describeExpression, findExpressions, nestScope } from './expressions.mjs';
 import { lowerText, lowerWord, mapEntries, readYaml, resolveNode, scalarNode, scalarOffset, visitEntries } from './yaml-reader.mjs';
 
@@ -16,11 +17,15 @@ export const MAX_WORKFLOW_CHARACTERS = 2000000;
 // An alias uses the same script, env, step or job again. The rest can differ,
 // so every use is analyzed, up to this many characters in one file.
 const MAX_REPEATED_CHARACTERS = 4_000_000;
+// The same for all files of one scan together.
+const MAX_REPEATED_IN_SCAN = 6_000_000;
 // What one entry of a repeated mapping or list counts for.
 const REPEATED_ENTRY_COST = 40;
 // What a repeated step or job counts for besides its entries.
 const REPEATED_BLOCK_COST = 200;
 const MODEL_CACHE_SIZE = 32;
+// Every rule reads every workflow, so a scan keeps this many characters of them.
+const MODEL_CACHE_CHARACTERS = 4_000_000;
 
 const PULL_REQUEST_TARGET = 'pull_request_target';
 const UNREADABLE_TEXT = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u0084\u0086-\u009f\ufffe\uffff]/;
@@ -221,14 +226,14 @@ function readTriggers(yaml, node) {
 }
 
 /** Read every part of a workflow or composite action once. */
-function buildModel(text) {
+function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
   const yaml = readYaml(text, { maxCharacters: MAX_WORKFLOW_CHARACTERS, maxLines: MAX_WORKFLOW_LINES });
   const diagnostics = [];
   let limited = yaml.truncated;
   // Aliases can repeat one step list many times, so expansion is bounded by
   // the size of the file instead of by what it asks for.
   let stepBudget = 1000 + Math.ceil(text.length / 4);
-  let repeatBudget = MAX_REPEATED_CHARACTERS;
+  let repeatBudget = allowance;
   // Everything that was read, with what it costs to read it again.
   const costs = new Map();
 
@@ -246,7 +251,7 @@ function buildModel(text) {
   /** Count the env, with and other mappings called `name` before they are read. */
   function chargeNamedValues(parent, name) {
     for (const entry of mapEntries(parent, name)) {
-      if (repeatBudget <= 0) return;
+      if (repeatBudget < 0) return;
       const map = resolveNode(entry.value);
       if (map === null || map.kind !== 'map') continue;
       charge(map, () => {
@@ -274,7 +279,7 @@ function buildModel(text) {
 
   function chargeDefaults(parent) {
     chargeMaps(parent, 'defaults');
-    if (repeatBudget <= 0) return;
+    if (repeatBudget < 0) return;
     for (const defaults of mapEntries(parent, 'defaults')) chargeMaps(defaults.value, 'run');
   }
 
@@ -282,7 +287,7 @@ function buildModel(text) {
     const step = resolveNode(item);
     if (step === null || step.kind !== 'map') return;
     charge(step, ofBlock);
-    if (repeatBudget <= 0) return;
+    if (repeatBudget < 0) return;
     chargeNamedValues(step, 'env');
     chargeNamedValues(step, 'with');
     chargeScalars(step, 'uses');
@@ -296,7 +301,7 @@ function buildModel(text) {
     const body = resolveNode(job.value);
     if (body === null || body.kind !== 'map') return;
     charge(body, ofEntries);
-    if (repeatBudget <= 0) return;
+    if (repeatBudget < 0) return;
     chargeNamedValues(body, 'env');
     chargeScalars(body, 'permissions');
     chargeDefaults(body);
@@ -308,7 +313,7 @@ function buildModel(text) {
 
   /** True when the file asks for more repeats than are analyzed. */
   function overBudget() {
-    if (repeatBudget > 0 && stepBudget > 0) return false;
+    if (repeatBudget >= 0 && stepBudget > 0) return false;
     limited = true;
     return true;
   }
@@ -408,20 +413,57 @@ function buildModel(text) {
   for (const error of yaml.errors.slice(0, 1)) {
     diagnostics.push({ code: 'yaml-syntax', message: `not valid YAML at line ${error.line}, column ${error.column}: ${error.message}; the rest was still read` });
   }
-  return { yaml, steps, jobs, permissions, topLevelPermissions, triggers, runs, uses, scope: fileScope, diagnostics };
+  return { yaml, steps, jobs, permissions, topLevelPermissions, triggers, runs, uses, scope: fileScope, diagnostics, limited, repeated: Math.min(allowance, allowance - repeatBudget) };
 }
 
 const models = new Map();
+let latest = { text: null, model: null };
+// While a scan runs: what is left for repeats, what each file got of it, and
+// how many characters the kept models stand for.
+let running = null;
+
+/** Rules run one after the other without a pause, so there is one scan at a time. */
+export function startWorkflowScan() {
+  endWorkflowScan();
+  running = { left: MAX_REPEATED_IN_SCAN, allowances: new Map(), kept: 0 };
+}
+
+export function endWorkflowScan() {
+  models.clear();
+  latest = { text: null, model: null };
+  running = null;
+}
+
+function modelInScan(text) {
+  // A file that is read a second time gets what it got before.
+  const allowance = running.allowances.get(text) ?? Math.min(MAX_REPEATED_CHARACTERS, running.left);
+  const model = buildModel(text, allowance);
+  if (!running.allowances.has(text)) {
+    running.allowances.set(text, allowance);
+    running.left -= model.repeated;
+  }
+  if (running.kept + text.length <= MODEL_CACHE_CHARACTERS) {
+    running.kept += text.length;
+    models.set(text, model);
+  }
+  return model;
+}
 
 /** Workflow model for a file, shared by all rules that look at it. */
 export function readWorkflow(input) {
   const text = inputText(input);
-  let model = models.get(text);
+  let model = latest.text === text ? latest.model : models.get(text);
   if (model === undefined) {
-    model = buildModel(text);
-    if (models.size >= MODEL_CACHE_SIZE) models.delete(models.keys().next().value);
-    models.set(text, model);
+    if (running !== null) model = modelInScan(text);
+    else {
+      model = buildModel(text);
+      if (models.size >= MODEL_CACHE_SIZE) models.delete(models.keys().next().value);
+      models.set(text, model);
+    }
   }
+  latest = { text, model };
+  // A rule that uses the model may be the only one that is on.
+  if (model.limited) noteLimit('workflow-parser-work-limit', model.diagnostics[0].message);
   return model;
 }
 
@@ -491,8 +533,8 @@ const POSIX_LIKE_SHELLS = new Set(['sh', 'bash', 'dash', 'zsh', 'ksh']);
  */
 export function posixShellScope(step) {
   const explicit = step.shell ?? step.jobShell ?? step.workflowShell;
+  if (String(explicit ?? '').length > MAX_SHELL_LENGTH) return { shell: null, posix: true, explicit: true };
   if (explicit !== null && explicit !== undefined && String(explicit).trim() !== '') {
-    if (String(explicit).length > MAX_SHELL_LENGTH) return { shell: null, posix: true, explicit: true };
     const shell = firstShellWord(explicit);
     return { shell, posix: POSIX_LIKE_SHELLS.has(shell), explicit: true };
   }

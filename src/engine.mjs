@@ -10,7 +10,9 @@ import path from 'node:path';
 import { DEFAULT_CONFIG } from './config.mjs';
 import { matchesAnyGlob } from './globs.mjs';
 import { buildIgnoreMap, hasIgnoreMarkers } from './ignore.mjs';
+import { withLimits } from './limits.mjs';
 import { loadBuiltinRules } from './rules/index.mjs';
+import { endWorkflowScan, startWorkflowScan } from './rules/workflow-steps.mjs';
 import { walkRepository } from './walk.mjs';
 
 const MAX_DIAGNOSTICS = 100;
@@ -158,6 +160,8 @@ export async function scan(options = {}) {
   const findingKeys = new Set();
   const stats = { suppressed: 0, ruleErrors: 0 };
   let scanRelatedEvidenceCount = 0;
+  // Limits that a shared reader reached, for the case that no rule reports them.
+  const readerLimits = new Map();
 
   function linesFor(file) {
     let lines = linesCache.get(file.path);
@@ -414,7 +418,8 @@ export async function scan(options = {}) {
 
     let returned;
     try {
-      returned = rule.check(ctx);
+      const note = (code, message) => readerLimits.set(`${code}|${ctx.path}`, { code, path: ctx.path, message });
+      returned = withLimits(note, () => rule.check(ctx));
     } catch (error) {
       stats.ruleErrors += 1;
       pushDiagnostic({
@@ -441,6 +446,7 @@ export async function scan(options = {}) {
     }
   }
 
+  startWorkflowScan();
   for (const rule of enabledRules) {
     if (rule.scope === 'repo') {
       if (walked.rootType === 'file') continue;
@@ -496,6 +502,13 @@ export async function scan(options = {}) {
       };
       runRuleCheck(rule, ctx, file);
     }
+  }
+
+  endWorkflowScan();
+
+  for (const { code, path: file, message } of readerLimits.values()) {
+    const known = incomplete.some((entry) => entry.code === code && (file === null || entry.message.startsWith(`${file}: `)));
+    if (!known) pushDiagnostic({ code, message: file === null ? message : `${file}: ${message}` });
   }
 
   findings.sort((left, right) => {
