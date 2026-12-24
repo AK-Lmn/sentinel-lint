@@ -438,3 +438,118 @@ test('repo/committed-dotenv accepts placeholders with short numbers and plain lo
   });
   assert.equal(byRule(result, 'repo/committed-dotenv').length, 0);
 });
+
+test('repo/tls-reject-unauthorized-false flags NODE_TLS_REJECT_UNAUTHORIZED set to 0', async (t) => {
+  for (const source of [
+    "process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';\n",
+    'process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";\n',
+    'process.env.NODE_TLS_REJECT_UNAUTHORIZED = `0`;\n',
+    'process.env.NODE_TLS_REJECT_UNAUTHORIZED = 0;\n',
+    "process.env['NODE_TLS_REJECT_UNAUTHORIZED'] = '0';\n",
+    'process.env["NODE_TLS_REJECT_UNAUTHORIZED"] = "0";\n',
+    "process.env\n  .NODE_TLS_REJECT_UNAUTHORIZED = '0';\n",
+    "process.env\n  ['NODE_TLS_REJECT_UNAUTHORIZED'] = '0';\n",
+    "process.env /* comment */ .NODE_TLS_REJECT_UNAUTHORIZED = '0';\n",
+    "process.env['NODE_TLS_REJECT_UNAUTHORIZED'] = /* off */ '0';\n",
+  ]) {
+    const result = await scanTree(t, { 'src/client.js': source });
+    const findings = byRule(result, 'repo/tls-reject-unauthorized-false');
+    assert.equal(findings.length, 1, source);
+    assert.equal(findings[0].line, 1);
+    assert.equal(findings[0].column, 1);
+    assert.equal(findings[0].severity, 'error');
+    assert.equal(findings[0].cwe, 'CWE-295');
+    assert.equal(findings[0].docsUrl, 'docs/rules.md#repotls-reject-unauthorized-false');
+    assert.match(findings[0].message, /NODE_TLS_REJECT_UNAUTHORIZED/);
+  }
+});
+
+test('repo/tls-reject-unauthorized-false flags rejectUnauthorized false forms', async (t) => {
+  const result = await scanTree(t, {
+    'src/agent.ts': [
+      'const a = { rejectUnauthorized: false };',
+      'const b = {',
+      '  rejectUnauthorized:',
+      '    false,',
+      '};',
+      "const c = { 'rejectUnauthorized': false };",
+      'const d = { "rejectUnauthorized": false };',
+      'const e = { rejectUnauthorized: false as const };',
+      'const f = { rejectUnauthorized: false satisfies boolean };',
+    ].join('\n') + '\n',
+  });
+  const findings = byRule(result, 'repo/tls-reject-unauthorized-false');
+  assert.equal(findings.length, 6);
+  assert.deepEqual(
+    findings.map((finding) => finding.line),
+    [1, 3, 6, 7, 8, 9],
+  );
+  assert.ok(findings.every((finding) => /rejectUnauthorized/.test(finding.message)));
+});
+
+test('repo/tls-reject-unauthorized-false scans vue, svelte and html files', async (t) => {
+  const result = await scanTree(t, {
+    'src/App.vue': "<script setup>\nconst opt = { rejectUnauthorized: false };\n</script>\n",
+    'src/Widget.svelte': "<script>\nprocess.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';\n</script>\n",
+    'public/index.html': "<script>\nconst opt = { 'rejectUnauthorized': false };\n</script>\n",
+  });
+  const findings = byRule(result, 'repo/tls-reject-unauthorized-false');
+  assert.equal(findings.length, 3);
+  assert.deepEqual(
+    findings.map((finding) => finding.file).sort(),
+    ['public/index.html', 'src/App.vue', 'src/Widget.svelte'],
+  );
+});
+
+test('repo/tls-reject-unauthorized-false ignores safe values, comparisons, ternaries, comments and strings', async (t) => {
+  const result = await scanTree(t, {
+    'src/safe.js': [
+      "process.env.NODE_TLS_REJECT_UNAUTHORIZED = '1';",
+      'process.env.NODE_TLS_REJECT_UNAUTHORIZED = 1;',
+      "process.env.NODE_TLS_REJECT_UNAUTHORIZED = '01';",
+      'process.env.NODE_TLS_REJECT_UNAUTHORIZED = 0.5;',
+      "if (process.env.NODE_TLS_REJECT_UNAUTHORIZED === '0') {}",
+      "if (process.env['NODE_TLS_REJECT_UNAUTHORIZED'] == '0') {}",
+      'const agent = { rejectUnauthorized: true };',
+      'const check = config.rejectUnauthorized === false;',
+      'const ternary = ok ? rejectUnauthorized : false;',
+      "const quotedTernary = ok ? 'rejectUnauthorized' : false;",
+      'const other = { rejectUnauthorized: falsePositive };',
+      "myprocess.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';",
+      "// process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'",
+      '/* rejectUnauthorized: false */',
+      'const msg = "Never set NODE_TLS_REJECT_UNAUTHORIZED = \'0\' or rejectUnauthorized: false";',
+      "const bracketMsg = \"process.env['NODE_TLS_REJECT_UNAUTHORIZED'] = '0'\";",
+      "const quotedMsg = \"'rejectUnauthorized': false\";",
+    ].join('\n') + '\n',
+    'src/App.vue': [
+      '<!-- rejectUnauthorized: false -->',
+      '<script>',
+      "// process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'",
+      '</script>',
+    ].join('\n') + '\n',
+    'public/clean.html': [
+      '<!-- rejectUnauthorized: false -->',
+      "<!-- process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0' -->",
+      '<script>',
+      'const agent = { rejectUnauthorized: true };',
+      '</script>',
+    ].join('\n') + '\n',
+  });
+  assert.equal(byRule(result, 'repo/tls-reject-unauthorized-false').length, 0);
+});
+
+test('repo/tls-reject-unauthorized-false ignores types, prose in templates and longer expressions', async (t) => {
+  const result = await scanTree(t, {
+    'src/types.ts': [
+      'type Options = { rejectUnauthorized: false | true };',
+      'interface Agent {',
+      '  rejectUnauthorized: false | boolean;',
+      '}',
+      'const open = { rejectUnauthorized: false || process.env.CI };',
+    ].join('\n') + '\n',
+    'src/help.jsx': 'const help = <p>Never set rejectUnauthorized: false in production</p>;\n',
+    'src/Help.vue': '<template>\n  <code>rejectUnauthorized: false</code>\n</template>\n',
+  });
+  assert.equal(byRule(result, 'repo/tls-reject-unauthorized-false').length, 0);
+});
