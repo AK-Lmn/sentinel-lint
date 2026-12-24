@@ -822,6 +822,18 @@ templates, including regular, init and ephemeral containers. This setting
 disables system call filtering. Use `RuntimeDefault` or use `Localhost` with
 an approved profile.
 
+## k8s/apparmor-profile-unconfined
+
+- Severity: error
+- CWE: CWE-250
+- Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
+
+Reports `securityContext.appArmorProfile.type: Unconfined` on Pods and workload
+templates (including regular, init and ephemeral containers), as well as the
+legacy pod annotation `container.apparmor.security.beta.kubernetes.io/<name>: unconfined`.
+This setting disables AppArmor mandatory access control restrictions. Use
+`RuntimeDefault` or `Localhost` with an approved profile.
+
 ## k8s/proc-mount-unmasked
 
 - Severity: error
@@ -1245,6 +1257,35 @@ subprocess.run(["echo", user_input])
 
 Pass the command and its arguments as a list and omit `shell=True` (or set
 `shell=False`).
+
+## repo/python-tempfile-mktemp
+
+- Severity: warning
+- CWE: CWE-377
+- Files: `**/*.py`
+
+Flags Python calls to `tempfile.mktemp`, including under an imported name such
+as `from tempfile import mktemp` or `import tempfile as tf`. A `mktemp(...)`
+that was not imported from `tempfile` is not reported, and neither are
+comments and string literals.
+
+`mktemp` returns a file name without creating the file. Until the program opens
+that name, another local user can create a file or a symbolic link there.
+
+```python
+# finding
+path = tempfile.mktemp()
+with open(path, "w") as handle:
+    handle.write(data)
+
+# safe
+with tempfile.NamedTemporaryFile("w") as handle:
+    handle.write(data)
+fd, path = tempfile.mkstemp()
+```
+
+Use `tempfile.NamedTemporaryFile` or `tempfile.mkstemp`. Both create the file
+when they choose its name.
 
 ## supply-chain/lifecycle-script
 

@@ -770,6 +770,77 @@ const pythonSubprocessShellTrue = defineRule({
   },
 });
 
+// Import statements, function definitions and calls, read from masked text. A
+// definition is consumed so that its name is never read as a call.
+const PYTHON_IMPORT_OR_CALL_RE =
+  /(?<![\w.])(?:from\s+(?<module>[\w.]+)\s+import\s+(?:\((?<bracket>[^()]*)\)|(?<names>(?:[^\n;\\]|\\(?:\r?\n|.))*))|import\s+(?<modules>(?:[^\n;\\]|\\(?:\r?\n|.))*)|def\s+\w+|(?<name>[A-Za-z_]\w*)\s*(?:\.\s*(?<attribute>[A-Za-z_]\w*)\s*)?\()/g;
+
+/** Where tempfile.mktemp is called, through the module or an imported name. */
+function mktempCalls(masked) {
+  // `tempfile.mktemp(...)` is reported with or without its import.
+  const moduleNames = new Set(['tempfile']);
+  const functionNames = new Set();
+  const calls = [];
+  for (const match of masked.matchAll(PYTHON_IMPORT_OR_CALL_RE)) {
+    const { module, bracket, names, modules, name, attribute } = match.groups;
+    if (name !== undefined) {
+      if (attribute === undefined || attribute === 'mktemp') {
+        calls.push({ index: match.index, name, attribute });
+      }
+      continue;
+    }
+    if (module !== undefined && module !== 'tempfile') continue;
+    const entries = (bracket ?? names ?? modules ?? '').replace(/\\\r?\n/g, ' ').split(',');
+    for (const entry of entries) {
+      const imported = PYTHON_IMPORT_NAME_RE.exec(entry.trim());
+      if (!imported) continue;
+      const [, original, alias] = imported;
+      if (module === undefined) {
+        if (original === 'tempfile') moduleNames.add(alias ?? original);
+      } else if (original === '*') {
+        functionNames.add('mktemp');
+      } else if (original === 'mktemp') {
+        functionNames.add(alias ?? original);
+      }
+    }
+  }
+  return calls
+    .filter(({ name, attribute }) =>
+      attribute === undefined ? functionNames.has(name) : moduleNames.has(name)
+    )
+    .map(({ index }) => index);
+}
+
+const pythonTempfileMktemp = defineRule({
+  id: 'repo/python-tempfile-mktemp',
+  title: 'Python tempfile.mktemp race condition',
+  category: 'repo',
+  severity: 'warning',
+  cwe: 'CWE-377',
+  docsUrl: DOCS + 'repopython-tempfile-mktemp',
+  rationale:
+    'tempfile.mktemp returns a file name without creating the file. Before the program opens that name, another local user can create a file or a symbolic link there and redirect the write or read what is written.',
+  fix: 'Use tempfile.NamedTemporaryFile or tempfile.mkstemp, which create the file when they choose its name.',
+  appliesTo: ['**/*.py'],
+  check(ctx) {
+    const findings = [];
+    for (const start of mktempCalls(maskPythonSource(ctx.text))) {
+      if (findings.length >= MAX_TOKENS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
+        break;
+      }
+      const { line, column } = positionAt(ctx.text, start);
+      findings.push({
+        line,
+        column,
+        message:
+          'tempfile.mktemp returns a name without creating the file, so another user can claim it first. Use tempfile.NamedTemporaryFile or tempfile.mkstemp.',
+      });
+    }
+    return findings;
+  },
+});
+
 export const repoRules = Object.freeze([
   hardcodedToken,
   dangerousEval,
@@ -779,4 +850,5 @@ export const repoRules = Object.freeze([
   committedDotenv,
   tlsRejectUnauthorizedFalse,
   pythonSubprocessShellTrue,
+  pythonTempfileMktemp,
 ]);

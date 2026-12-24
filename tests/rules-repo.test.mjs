@@ -651,3 +651,66 @@ test('repo/python-subprocess-shell-true looks at the arguments of the call itsel
   assert.equal(byRule(open, 'repo/python-subprocess-shell-true').length, 0);
   assert.ok(performance.now() - start < 5000);
 });
+
+test('repo/python-tempfile-mktemp flags calls through the module and imported names', async (t) => {
+  const result = await scanTree(t, {
+    'module.py': 'import tempfile\npath = tempfile.mktemp()\nother = tempfile . mktemp(suffix=".log")\n',
+    'alias.py': 'import os, tempfile as tf\npath = tf.mktemp()\n',
+    'direct.py': 'from tempfile import mktemp\npath = mktemp()\n',
+    'renamed.py': 'from tempfile import (\n    mkstemp,\n    mktemp as temp_name,\n)\npath = temp_name()\n',
+    'star.py': 'from tempfile import *\npath = mktemp()\n',
+    'nested.py': 'import tempfile\nopen(tempfile.mktemp(), "w").write(tempfile.mktemp())\n',
+  });
+  const findings = byRule(result, 'repo/python-tempfile-mktemp');
+  assert.deepEqual(
+    findings.map((f) => [f.file, f.line, f.column]),
+    [
+      ['alias.py', 2, 8],
+      ['direct.py', 2, 8],
+      ['module.py', 2, 8],
+      ['module.py', 3, 9],
+      ['nested.py', 2, 6],
+      ['nested.py', 2, 36],
+      ['renamed.py', 5, 8],
+      ['star.py', 2, 8],
+    ]
+  );
+  assert.match(findings[0].message, /mkstemp/);
+});
+
+test('repo/python-tempfile-mktemp ignores safe calls, comments, strings and other mktemp names', async (t) => {
+  const result = await scanTree(t, {
+    'safe.py': [
+      'import tempfile',
+      'from tempfile import mkstemp, NamedTemporaryFile',
+      'fd, path = tempfile.mkstemp()',
+      'with tempfile.NamedTemporaryFile() as handle:',
+      '    pass',
+      'with tempfile.TemporaryDirectory() as folder:',
+      '    pass',
+      'root = tempfile.mkdtemp()',
+      'mkstemp()',
+    ].join('\n') + '\n',
+    'text.py': [
+      '# tempfile.mktemp() is unsafe',
+      'DOC = """tempfile.mktemp()"""',
+      "MSG = 'from tempfile import mktemp'",
+      'mktemp()',
+    ].join('\n') + '\n',
+    'other.py': 'from helpers import mktemp\nmktemp()\n',
+    'method.py': 'import tempfile\nself.tempfile.mktemp()\ntmp_path_factory.mktemp("data")\n',
+    'defined.py': 'from tempfile import mktemp\n\nclass Files:\n    def mktemp(self):\n        pass\n',
+    'uncalled.py': 'import tempfile\nname = tempfile.mktemp\n',
+  });
+  assert.equal(byRule(result, 'repo/python-tempfile-mktemp').length, 0);
+});
+
+test('repo/python-tempfile-mktemp stays fast on broken files', async (t) => {
+  const start = performance.now();
+  const result = await scanTree(t, {
+    'open.py': 'mktemp('.repeat(60000),
+    'imports.py': 'from tempfile import ('.repeat(20000),
+  });
+  assert.equal(byRule(result, 'repo/python-tempfile-mktemp').length, 0);
+  assert.ok(performance.now() - start < 5000);
+});
