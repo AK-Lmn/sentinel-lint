@@ -1191,33 +1191,24 @@ const unpinnedContainerImage = defineRule({
   },
 });
 
-function hasPullRequestTrigger(model) {
-  const seen = new Set();
+const PULL_REQUEST_TRIGGERS = new Set(['pull_request', 'pull_request_target']);
+
+/** The pull request events that start a workflow. */
+function pullRequestTriggers(model) {
+  const found = new Set();
+  const add = (node) => {
+    const name = yamlScalarNode(node)?.value.trim().toLowerCase();
+    if (PULL_REQUEST_TRIGGERS.has(name)) found.add(name);
+  };
   for (const root of [...model.yaml.documents, ...model.yaml.strays]) {
-    if (root.kind !== 'map') continue;
     for (const entry of mapEntries(root, 'on')) {
       const value = resolveNode(entry.value);
-      if (value !== null) {
-        if (seen.has(value)) continue;
-        seen.add(value);
-      }
-      if (value === null || value.kind === 'scalar') {
-        const name = yamlScalarNode(entry.value)?.value.trim().toLowerCase();
-        if (name === 'pull_request' || name === 'pull_request_target') return true;
-      } else if (value.kind === 'seq') {
-        for (const item of value.items) {
-          const name = yamlScalarNode(item)?.value.trim().toLowerCase();
-          if (name === 'pull_request' || name === 'pull_request_target') return true;
-        }
-      } else {
-        for (const trigger of value.entries) {
-          const name = yamlScalarNode(trigger.key)?.value.trim().toLowerCase();
-          if (name === 'pull_request' || name === 'pull_request_target') return true;
-        }
-      }
+      if (value?.kind === 'seq') value.items.forEach(add);
+      else if (value?.kind === 'map') value.entries.forEach((trigger) => add(trigger.key));
+      else add(entry.value);
     }
   }
-  return false;
+  return found;
 }
 
 function findSelfHostedRunnerNodes(node) {
@@ -1244,16 +1235,24 @@ function findSelfHostedRunnerNodes(node) {
 
 /** A comparison that keeps pull requests, or at least those from forks, out of a job. */
 const STRANGER_GUARD_RE =
-  /github\.event_name\s*(?:==\s*'(?!pull_request(?:_target)?')[^']*'|!=\s*'pull_request(?:_target)?')|github\.event\.pull_request\.head\.repo\.(?:full_name\s*==\s*github\.repository(?![\w.])|fork\s*==\s*false\b)|(?:^|[^=!<>])!\s*github\.event\.pull_request\.head\.repo\.fork\b(?!\s*[=!])|github\.repository\s*==\s*github\.event\.pull_request\.head\.repo\.full_name\b/i;
+  /github\.event_name\s*==\s*'(?!pull_request(?:_target)?')[^']*'|(?<!!\s?)github\.event\.pull_request\.head\.repo\.(?:full_name\s*==\s*github\.repository(?![\w.])|fork\s*==\s*false\b)|(?:^|[^=!<>])!\s*github\.event\.pull_request\.head\.repo\.fork\b(?!\s*[=!])|github\.repository\s*==\s*github\.event\.pull_request\.head\.repo\.full_name\b/i;
 
-/** True when every way through the job's own `if` has such a comparison. A form that is not known does not count. */
-function hasJobStrangerGuard(jobBody) {
+/**
+ * True when every way through the job's own `if` keeps strangers out for each of the triggers.
+ * A form that is not known does not count.
+ */
+function hasJobStrangerGuard(jobBody, triggers) {
   return mapEntries(jobBody, 'if').some((entry) => {
     const scalar = yamlScalarNode(entry.value);
     if (scalar === null || scalar.style === 'empty') return false;
     const expressions = findExpressions(scalar.value);
     const text = expressions.length === 1 ? expressions[0].text : scalar.value;
-    return !/!\s*\(/.test(text) && text.split('||').every((part) => STRANGER_GUARD_RE.test(part));
+    if (/!\s*\(/.test(text)) return false;
+    return text.split('||').every((part) => {
+      if (STRANGER_GUARD_RE.test(part)) return true;
+      const excluded = [...part.matchAll(/github\.event_name\s*!=\s*'([^']*)'/gi)].map((match) => match[1].toLowerCase());
+      return [...triggers].every((name) => excluded.includes(name));
+    });
   });
 }
 
@@ -1272,7 +1271,8 @@ const selfHostedRunnerOnPr = defineRule({
   check(ctx) {
     const model = readWorkflow(ctx.text);
     reportWorkflowDiagnostics(ctx, model);
-    if (!hasPullRequestTrigger(model)) return [];
+    const triggers = pullRequestTriggers(model);
+    if (triggers.size === 0) return [];
     const findings = [];
     const seenJobMaps = new Set();
     const seenJobs = new Set();
@@ -1288,7 +1288,7 @@ const selfHostedRunnerOnPr = defineRule({
           const body = resolveNode(job.value);
           if (body?.kind !== 'map' || seenJobs.has(body)) continue;
           seenJobs.add(body);
-          if (hasJobStrangerGuard(body)) continue;
+          if (hasJobStrangerGuard(body, triggers)) continue;
           for (const runsOn of mapEntries(body, 'runs-on')) {
             for (const hit of findSelfHostedRunnerNodes(runsOn.value)) {
               const offset = hit.kind === 'scalar' ? scalarOffset(hit, 0) : hit.start;

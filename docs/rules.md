@@ -303,7 +303,8 @@ Jobs whose own `if` keeps strangers out are skipped, for example
 `if: github.event_name == 'push'`,
 `if: github.event.pull_request.head.repo.full_name == github.repository` or
 `if: ${{ !github.event.pull_request.head.repo.fork }}`. With `||`, every side
-needs such a comparison. `if: github.event_name == 'pull_request'` lets pull
+needs such a comparison, and `!=` has to name each pull request event that
+starts the workflow. `if: github.event_name == 'pull_request'` lets pull
 requests in and is reported, and so is an `if` on a step, as the job has already
 started then. Runner labels that come from a matrix and runners inside a called
 reusable workflow are not followed.
