@@ -869,3 +869,23 @@ test('actions/expression-dataflow accepts tainted data in string comparisons ins
     assert.equal(byRule(result, 'actions/expression-dataflow').length, 0, script);
   }
 });
+
+test('actions/expression-dataflow flags dangerous sinks fed through non passthrough copies', async (t) => {
+  for (const script of [
+    'V=$(git log -1 --format=%B "$T")\neval "$V"',
+    'V=$(gh api repos/x -q .name --field q="$T")\nsh -c "$V"',
+    'V=$(jq -r .x <<< "$T")\n$V --run',
+  ]) {
+    const result = await scanTree(t, {
+      '.github/workflows/a.yml': `on: pull_request\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - env:\n          T: \${{ github.head_ref }}\n        run: |\n          ${script.split('\n').join('\n          ')}\n`,
+    });
+    assert.ok(byRule(result, 'actions/expression-dataflow').length >= 1, script);
+  }
+});
+
+test('actions/expression-dataflow accepts data reads of command output copies', async (t) => {
+  const result = await scanTree(t, {
+    '.github/workflows/a.yml': `on: pull_request\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - env:\n          T: \${{ github.head_ref }}\n        run: |\n          V=$(gh api repos/example -q .id --field q="$T")\n          echo "got $V"\n`,
+  });
+  assert.equal(byRule(result, 'actions/expression-dataflow').length, 0);
+});
