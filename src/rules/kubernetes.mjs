@@ -501,7 +501,9 @@ function isMissing(ctx, setting) {
   const value = resolveNode(setting.value);
   if (value !== null && value.kind !== 'scalar') return false;
   if (value !== null && value.value !== '' && !(value.style === 'plain' && /^(?:~|null|Null|NULL)$/.test(value.value))) return false;
-  return !/^[^\n]{0,200}?:[ \t]*\{\{/.test(ctx.text.slice(scalarNode(setting.key).start, scalarNode(setting.key).start + 256));
+  // The action can stand on the line below the key.
+  const { start } = scalarNode(setting.key);
+  return !/^[^\n]{0,200}?:\s*\{\{/.test(ctx.text.slice(start, start + 512));
 }
 
 export const hostPathVolumeRule = defineRule({
