@@ -620,6 +620,40 @@ are ignored. Findings point to the setting key and are capped at 100 per file.
 Like the other Kubernetes rules, this reads any YAML form, including flow, JSON,
 aliases and `<<` merge keys, and does not render Helm templates.
 
+## k8s/host-path-volume
+
+- Severity: error
+- CWE: CWE-250
+- Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
+
+Reports a `hostPath` volume in the pod `volumes` of a `Pod`, `Deployment`,
+`DaemonSet`, `StatefulSet`, `Job` or `CronJob`, including items of a `List`. The
+finding points to the `path` key. Through such a volume a compromised workload can
+read files of the node, and with a writable mount it can take over the node.
+
+```yaml
+kind: Pod
+spec:
+  volumes:
+  - name: runtime
+    hostPath:
+      path: /var/run/docker.sock # finding
+  - name: cache
+    emptyDir: {} # clean
+```
+
+Every path is reported, not only sensitive ones, because a link inside a harmless
+looking directory can lead out of it. Some node agents, such as log collectors, need
+a `hostPath`. Mount the narrowest path with `readOnly: true` and ignore the finding
+with a reason.
+
+A `hostPath` key outside pod volumes, for example in a `ConfigMap`, a
+`PersistentVolume` or a container `env`, stays clean, and so do comments and block
+scalar text. The volumes can be written in any YAML form: block, flow, JSON, an
+alias or a `<<` merge key. Helm templates are not rendered, but a `path` that comes
+from one is reported, because the volume is there with any value. The rule reports
+at most 100 findings per file.
+
 ## circleci/mutable-orb
 
 - Severity: warning

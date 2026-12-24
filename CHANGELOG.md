@@ -4,6 +4,10 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+### Added
+
+- Added `k8s/host-path-volume`, which reports Kubernetes workloads that mount a path of their node. Contributed by [@aaditya755](https://github.com/aaditya755) in [#60](https://github.com/draarivpatel-ui/sentinel-lint/pull/60).
+
 ## [0.5.1] - 2026-12-24
 
 A security release. Update if you use sentinel-lint to block pull requests.
