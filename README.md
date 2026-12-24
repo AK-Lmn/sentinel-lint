@@ -87,7 +87,7 @@ To see findings in the Security tab of your repository, follow the
 | ---- | ----- | -------- |
 | GitHub Actions | 10 | Script injection, unpinned actions, `write-all` tokens, fork code in `pull_request_target`, self-hosted runners on PRs |
 | AI agent instructions | 4 | Hidden Unicode, remote shell installers, instructions that leak keys |
-| Containers | 11 | Root users, privileged mode, host PID/IPC, dangerous `cap_add` capabilities, mounted Docker sockets, secrets in image layers, `curl` piped to a shell |
+| Containers | 12 | Root users, privileged mode, host PID/IPC, dangerous `cap_add` capabilities, mounted Docker sockets, secrets in image layers, `curl` piped to a shell |
 | Kubernetes | 13 | Privileged containers, root users, privilege escalation, unmasked `/proc`, dangerous capabilities, seccomp turned off, host namespaces and `hostPath` volumes in manifests and Helm charts |
 | CircleCI | 1 | Orbs on `volatile`, major-only or missing versions |
 | GitLab CI | 1 | Job images with no tag or on `latest` |
@@ -98,7 +98,7 @@ To see findings in the Security tab of your repository, follow the
 | Attack chains | 1 | Weak CI combined with risky agent or MCP settings in one repository |
 
 <details>
-<summary><b>See all 65 rules</b></summary>
+<summary><b>See all 66 rules</b></summary>
 
 | Rule | Severity | Catches |
 | ---- | -------- | ------- |

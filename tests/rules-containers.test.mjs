@@ -1185,3 +1185,11 @@ test('container/compose-apparmor-unconfined follows merge keys and honors servic
   );
   assert.equal(byRule(overridden, 'container/compose-apparmor-unconfined').length, 0);
 });
+
+test('container/compose-apparmor-unconfined reads the default of a Compose variable', async (t) => {
+  const result = await composeScan(
+    t,
+    composeService(['    security_opt:', "      - '${APPARMOR:-apparmor:unconfined}'", "      - '${PROFILE:-apparmor:docker-default}'"]),
+  );
+  assert.deepEqual(byRule(result, 'container/compose-apparmor-unconfined').map((entry) => entry.line), [5]);
+});
