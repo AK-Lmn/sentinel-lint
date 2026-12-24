@@ -573,7 +573,36 @@ export const dangerousLinuxCapabilitiesRule = defineRule({
   },
 });
 
+function isUnmaskedProcMount(node) {
+  return node !== null && node.style !== 'empty' && node.value.trim().toLowerCase() === 'unmasked';
+}
+
+export const procMountUnmaskedRule = defineRule({
+  id: 'k8s/proc-mount-unmasked',
+  title: 'Kubernetes container sets procMount to Unmasked',
+  category: 'k8s',
+  severity: 'error',
+  cwe: 'CWE-250',
+  owasp: ['A05:2021-Security Misconfiguration'],
+  docsUrl: `${DOCS}k8sproc-mount-unmasked`,
+  rationale:
+    'procMount: Unmasked disables container runtime defaults that mask sensitive /proc paths and make parts of procfs read-only. A process in the container can read or alter host procfs entries.',
+  fix: 'Set procMount: Default or omit procMount so the container runtime preserves default /proc masking.',
+  appliesTo: KUBERNETES_GLOBS,
+  check(ctx) {
+    return checkPodSpecs(ctx, WORKLOAD_KINDS, [...CONTAINER_KEYS, 'securityContext', 'procMount'], (spec, settings, add) => {
+      for (const context of containerContexts(settings, spec)) {
+        for (const setting of settings.find(context, 'procMount')) {
+          if (isUnmaskedProcMount(scalarNode(setting.value))) {
+            add(setting, 'This container sets procMount: Unmasked, which disables default /proc masking. Set procMount: Default or omit it.');
+          }
+        }
+      }
+    });
+  },
+});
+
 export const kubernetesRules = Object.freeze([
   privilegedContainerRule, hostNetworkEnabledRule, allowPrivilegeEscalationRule, runAsRootUserRule,
-  hostPathVolumeRule, dangerousLinuxCapabilitiesRule,
+  hostPathVolumeRule, dangerousLinuxCapabilitiesRule, procMountUnmaskedRule,
 ]);
