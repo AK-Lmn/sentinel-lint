@@ -291,10 +291,10 @@ export const TOKEN_PATTERNS = Object.freeze([
     regex: /\bsk-(?!ant-)[A-Za-z0-9]{32,}\b/g,
   },
   {
-    // The digit and the capital letter keep class names out. Their distance is
-    // limited so that a long run of prefixes stays fast.
+    // Such a key holds the marker T3BlbkFJ. Without it, only a long run without
+    // hyphens counts, because "sk-proj-" also starts class and file names.
     kind: 'OpenAI API key',
-    regex: /\bsk-(?:proj|svcacct|admin)-(?=[A-Za-z0-9_-]{0,200}[0-9])(?=[A-Za-z0-9_-]{0,200}[A-Z])[A-Za-z0-9_-]{40,}/g,
+    regex: /\bsk-(?:proj|svcacct|admin)-(?:[A-Za-z0-9_-]{20,100}?T3BlbkFJ[A-Za-z0-9_-]{20,100}|(?=[A-Za-z]{0,100}[0-9])[A-Za-z0-9]{32,100})\b/g,
   },
   {
     kind: 'Hugging Face token',
