@@ -540,6 +540,19 @@ so write access is effectively host root. A target path that happens to be
 `/var/run/docker.sock` without the host socket as source is not enough for a
 finding.
 
+## container/compose-pid-ipc-host
+
+- Severity: error
+- CWE: CWE-250
+- OWASP: A05:2021-Security Misconfiguration
+- Files: Compose YAML files
+
+Flags `pid: host` and `ipc: host` in Compose services, including quoted values,
+YAML aliases and defaults such as `${IPC_MODE:-host}`. Sharing the host PID or
+IPC namespace removes process or shared-memory isolation between the container
+and the host. Remove both settings or scope IPC to `ipc: shareable` or a named
+service instead.
+
 ## k8s/privileged-container
 
 - Severity: critical

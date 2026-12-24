@@ -496,6 +496,30 @@ test('container/host-network ignores comments', async (t) => {
   assert.equal(byRule(result, 'container/host-network').length, 0);
 });
 
+test('container/compose-pid-ipc-host flags pid host and ipc host', async (t) => {
+  const result = await composeScan(t, composeService(['    pid: host', '    ipc: "host"']), 'docker-compose.yaml');
+  const found = byRule(result, 'container/compose-pid-ipc-host');
+  assert.equal(found.length, 2);
+  assert.equal(found[0].line, 4);
+  assert.equal(found[0].severity, 'error');
+  assert.match(found[0].message, /pid: host/);
+  assert.equal(found[1].line, 5);
+  assert.match(found[1].message, /ipc: host/);
+});
+
+test('container/compose-pid-ipc-host flags variable defaults resolving to host', async (t) => {
+  const result = await composeScan(t, composeService(['    ipc: ${IPC_MODE:-host}']));
+  assert.equal(byRule(result, 'container/compose-pid-ipc-host').length, 1);
+});
+
+test('container/compose-pid-ipc-host ignores safe namespaces and comments as near misses', async (t) => {
+  const result = await composeScan(
+    t,
+    composeService(['    pid: service:other', '    ipc: shareable', '    # pid: host', '    # ipc: host']),
+  );
+  assert.equal(byRule(result, 'container/compose-pid-ipc-host').length, 0);
+});
+
 test('isDockerSocketVolumeLine accepts short syntax host socket mounts', () => {
   assert.equal(isDockerSocketVolumeLine('- /var/run/docker.sock:/var/run/docker.sock'), true);
   assert.equal(isDockerSocketVolumeLine('  - "/var/run/docker.sock:/var/run/docker.sock"'), true);

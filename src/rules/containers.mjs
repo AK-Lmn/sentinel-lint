@@ -746,6 +746,38 @@ const dockerSocketMount = defineRule({
   },
 });
 
+const composePidIpcHost = defineRule({
+  id: 'container/compose-pid-ipc-host',
+  title: 'Compose service shares the host PID or IPC namespace',
+  category: 'container',
+  severity: 'error',
+  cwe: 'CWE-250',
+  owasp: [OWASP_MISCONFIGURATION],
+  docsUrl: DOCS + 'containercompose-pid-ipc-host',
+  rationale:
+    'pid: host and ipc: host share the host process or inter-process communication namespace with the container. A compromised service can inspect host processes or attach to host shared memory across container boundaries.',
+  fix: 'Remove pid: host and ipc: host so Docker isolates each container namespace. Use a service-scoped or shareable namespace only when explicitly required.',
+  match: isComposeFile,
+  check(ctx) {
+    const yaml = readYamlFile(ctx);
+    const findings = [];
+    visitEntries(yaml, (entry) => {
+      const key = lowerText(scalarNode(entry.key));
+      if (key !== 'pid' && key !== 'ipc') return;
+      const value = composeValue(entry.value);
+      if (value.length >= 10 || value.toLowerCase() !== 'host') return;
+      findings.push({
+        ...yaml.position(entry.key.start),
+        message:
+          key === 'pid'
+            ? 'This Compose service sets pid: host, sharing the host process namespace. Remove it to preserve container process isolation.'
+            : 'This Compose service sets ipc: host, sharing the host IPC namespace. Remove it or use ipc: shareable instead.',
+      });
+    });
+    return findings;
+  },
+});
+
 export const containerRules = Object.freeze([
   missingNonRootUser,
   explicitRootUser,
@@ -754,4 +786,5 @@ export const containerRules = Object.freeze([
   privilegedMode,
   hostNetwork,
   dockerSocketMount,
+  composePidIpcHost,
 ]);
