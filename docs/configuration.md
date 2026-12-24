@@ -92,6 +92,78 @@ above is a link to a file that the same scan already read, the rules see that
 text under both names. A `.github` or `.github/workflows` that is itself a link to
 a folder is not followed and not reported, so scan the folder it points to.
 
+## Fixing findings
+
+```bash
+sentinel-lint scan . --fix-dry-run
+sentinel-lint scan . --fix
+```
+
+`--fix` repairs findings of `actions/script-injection`. It moves the expression
+into the `env:` of the step and puts a quoted variable in its place:
+
+```yaml
+# before
+- run: echo "${{ github.event.issue.title }}"
+
+# after
+- env:
+    ISSUE_TITLE: ${{ github.event.issue.title }}
+  run: echo "$ISSUE_TITLE"
+```
+
+All other bytes of the file stay as they are. The same expression gets one
+variable per step, an `env:` entry that already holds it is used again, and a new
+name is never one that the file already mentions. Then the folder is scanned
+again, and the report and the exit code describe what is left.
+
+`--fix-dry-run` prints a diff to stdout and writes nothing. Its exit code is the
+one of a normal scan. Changed lines are printed as they are, so a secret on such a
+line is in the output. Apply the diff with `git apply --unidiff-zero`.
+
+Both list every finding that was fixed or skipped on stderr, or only the totals
+with `--quiet`. The list never quotes the script.
+
+### What is skipped
+
+A finding is left alone, with a reason, when a quoted variable would not be safe
+or could change what the script does:
+
+- the value chooses a command, a file or a variable name, or is in arithmetic, a
+  pattern, an array, backticks, `${...}`, `$'...'` or a shell comment
+- the command can run its input as code, such as `eval`, `bash -c`, `python -c`,
+  `ssh`, `sed`, `awk` or `find`, or the script does that later with a copy
+- the value is written to `GITHUB_ENV`, `GITHUB_PATH` or a script file
+- the heredoc has a quoted delimiter, so a variable would not be expanded there
+- an input without quotes that could hold several arguments
+- `cmd`, other shells and jobs whose shell is not known. Set `shell:` to help.
+  In PowerShell, only a double quoted string that is printed or assigned is
+  changed
+- steps with anchors, aliases, duplicate keys or in flow form, and files with
+  YAML errors
+- the file would still have the problem, or a new one, when it is checked again
+
+The fix makes a value safe for the shell of the step. A program that receives it
+can still treat it in its own way, for example as an option when it starts with
+`-`, so review the change. An unquoted value that is empty used to disappear and
+is an empty argument afterwards.
+
+### With other options
+
+- Suppressed findings, excluded files and a rule that is `off` are not changed.
+  `--fail-on` does not limit what is fixed.
+- Findings in a `--baseline` are fixed too. Their entries are not listed as stale
+  in that run, but later runs list them, so write the baseline again.
+- `--write-baseline` and `--output` get the result after the fix.
+- `--fix-dry-run` cannot be combined with `--fix`, `--output`, `--write-baseline`
+  or the JSON and SARIF formats.
+
+Files are only written inside the scanned folder and never through a link. A
+file that changed after the scan, is read-only or is not valid UTF-8 is skipped.
+Each file is replaced in one step, so an interrupted run leaves the old or the new
+text, and at worst a file that ends in `.tmp` next to it. A file with more hard
+links is separated from them.
+
 ## Baseline
 
 A baseline records the findings a project already has, so that only new
