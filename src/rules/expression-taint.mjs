@@ -452,7 +452,7 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
   }
 
   finishWord();
-  return tokens;
+  return markTestRegions(tokens);
 }
 
 function lineMap(text) {
@@ -1016,10 +1016,124 @@ function firstTaintedUseInAssignment(word, state, context) {
   return { use: scanParts(word.parts, 0), incomplete };
 }
 
+const PASSTHROUGH_COMMANDS = new Set(['echo', 'printf', 'cat', 'tr', 'sed', 'cut', 'head', 'awk']);
+
+function commandStaticBaseName(words) {
+  for (const word of words) {
+    if (assignmentInfo(word) !== null) continue;
+    const text = staticWordText(word);
+    if (text === null) return null;
+    return commandBaseName(text);
+  }
+  return null;
+}
+
+function partsTaintedUse(parts, state, context, depth) {
+  for (const part of parts) {
+    if (!chargeAnalysisWork(context, 1)) return { use: null, incomplete: true };
+    if (part.kind === 'var') {
+      const provenance = state.get(part.name);
+      if (provenance !== undefined) return { use: { part, provenance }, incomplete: false };
+      continue;
+    }
+    if (part.kind === 'substitution' && depth < 8) {
+      const nested = tokensTaintedUse(part.tokens, state, context, depth + 1);
+      if (nested.use !== null || nested.incomplete) return nested;
+    }
+  }
+  return { use: null, incomplete: false };
+}
+
+function tokensTaintedUse(tokens, state, context, depth) {
+  for (const token of tokens) {
+    if (token.type !== 'word') continue;
+    const found = partsTaintedUse(token.parts, state, context, depth);
+    if (found.use !== null || found.incomplete) return found;
+  }
+  return { use: null, incomplete: false };
+}
+
+/**
+ * Whether one command substitution passes attacker text into its own output.
+ * echo, printf, cat, tr, sed, cut, head and awk reshape their input, so the
+ * output still is the input. Everything else (gh api, jq reading fixed files,
+ * git, date, ...) produces its own data: the tainted text only selects what is
+ * fetched, so the output is weakly tainted at most.
+ */
+function substitutionTaintLevel(part, state, context) {
+  let level = null;
+  let incomplete = false;
+  let firstUse = null;
+  const commands = splitSimpleCommands(part.tokens);
+  for (const command of commands) {
+    const words = [];
+    const scanItems = [];
+    for (const item of command) {
+      if (item.type === 'word') words.push(item.word);
+      if (item.word !== undefined) scanItems.push(item.word);
+    }
+    for (const word of scanItems) {
+      const found = partsTaintedUse(word.parts, state, context, 0);
+      if (found.incomplete) incomplete = true;
+      if (found.use === null) continue;
+      if (firstUse === null) firstUse = found.use;
+      const name = commandStaticBaseName(words);
+      if (name !== null && PASSTHROUGH_COMMANDS.has(name) && found.use.provenance.weak !== true) {
+        return { level: 'full', use: found.use, incomplete };
+      }
+      level = 'weak';
+    }
+  }
+  return { level, use: firstUse, incomplete };
+}
+
+/**
+ * How the value of one assignment is tainted. A use of the tainted text
+ * outside any command substitution, or inside a pass-through command, copies
+ * the text itself (full). A use inside any other command substitution only
+ * steers what that command fetches or computes (weak), so later data reads of
+ * the copy are not attacker controlled, while command words, eval, shell -c,
+ * redirections and shell-fed heredocs stay reported.
+ */
+function assignmentTaintLevel(word, state, context) {
+  let level = null;
+  let firstUse = null;
+  let incomplete = false;
+  for (const part of word.parts) {
+    if (!chargeAnalysisWork(context, 1)) {
+      incomplete = true;
+      break;
+    }
+    if (part.kind === 'var') {
+      const provenance = state.get(part.name);
+      if (provenance === undefined) continue;
+      if (firstUse === null) firstUse = { part, provenance };
+      if (provenance.weak !== true) {
+        level = 'full';
+        break;
+      }
+      level = 'weak';
+      continue;
+    }
+    if (part.kind === 'substitution') {
+      const nested = substitutionTaintLevel(part, state, context);
+      if (nested.incomplete) incomplete = true;
+      if (nested.use !== null && firstUse === null) firstUse = nested.use;
+      if (nested.level === 'full') {
+        level = 'full';
+        break;
+      }
+      if (nested.level === 'weak') level = 'weak';
+    }
+  }
+  if (incomplete && level === null && firstUse !== null) level = 'full';
+  return { level, use: firstUse, incomplete };
+}
+
 function propagateAssignment(word, state, scanState, canClear, context, clearName, keep, noteTaintAddition = null) {
   const assignment = assignmentInfo(word);
   if (assignment === null) return false;
-  const scan = firstTaintedUseInAssignment(word, scanState, context);
+  const scan = assignmentTaintLevel(word, scanState, context);
   if (scan.use === null) {
     const hasSubstitution = word.parts.some((part) => part.kind === 'substitution');
     if (canClear && scan.incomplete !== true && !hasSubstitution) clearName(assignment.name);
@@ -1032,6 +1146,7 @@ function propagateAssignment(word, state, scanState, canClear, context, clearNam
     copyName: assignment.name,
     copyStart: word.start,
     copyEnd: word.end,
+    weak: scan.level === 'weak' || scan.use.provenance.weak === true,
   });
   if (noteTaintAddition !== null) noteTaintAddition(assignment.name);
   return true;
@@ -1534,13 +1649,13 @@ function analyzeTokens(tokens, state, events, context) {
         if (provenance === undefined || assignmentContext) continue;
         if (testRoles !== null) {
           const role = testRoles.get(wordIndex);
-          if (role === 'v-operand' || (role === 'rhs' && part.quoted === 'unquoted')) {
+          if (provenance.weak !== true && (role === 'v-operand' || (role === 'rhs' && part.quoted === 'unquoted'))) {
             addEvent(events, part, provenance, 'test-expansion', null);
           }
           continue;
         }
         if (bracketVOperands.has(wordIndex)) {
-          addEvent(events, part, provenance, 'test-expansion', null);
+          if (provenance.weak !== true) addEvent(events, part, provenance, 'test-expansion', null);
           continue;
         }
         const dangerousEval = candidates.find((candidate) => (
@@ -1552,7 +1667,7 @@ function analyzeTokens(tokens, state, events, context) {
           addEvent(events, part, provenance, 'dangerous-consumer', dangerousEval?.commandName ?? shellConsumer);
         } else if (commandWordIndexes.has(wordIndex)) {
           addEvent(events, part, provenance, 'command-word');
-        } else if (part.quoted === 'unquoted') {
+        } else if (part.quoted === 'unquoted' && provenance.weak !== true) {
           addEvent(events, part, provenance, 'unquoted');
         }
       }
@@ -1598,7 +1713,7 @@ function analyzeShellText(text, initialState, events, options) {
     operatorStart: heredoc.operatorStart + baseOffset,
   }));
   const masked = maskHeredocBodies(text, heredocs);
-  const tokens = markTestRegions(lexShell(masked, baseOffset, depth, diagnostics, lexBudget));
+  const tokens = lexShell(masked, baseOffset, depth, diagnostics, lexBudget);
   analyzeTokens(tokens, initialState, events, {
     depth,
     diagnostics,

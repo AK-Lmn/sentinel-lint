@@ -539,3 +539,72 @@ test('actions AP13: eval inside a command substitution inside a test is still re
     assert.match(findings[0].message, /eval, source or a shell -c/);
   });
 });
+
+test('actions AP14: command output that only looks up the input is not attacker text', async (t) => {
+  await withFixture(t, { '.github/workflows/ci.yml': dataflowBlock([
+    'status="$(gh api "repos/x/compare/${PR_TITLE}...main" --jq .status)"',
+    'if [[ "${status}" != "identical" && "${status}" != "ahead" ]]; then exit 1; fi',
+    'echo "compare said ${status}"',
+  ]) }, (result) => {
+    assert.equal(ruleFindings(result, DATAFLOW).length, 0);
+  });
+});
+
+test('actions AP15: pass-through copies are still reported', async (t) => {
+  for (const copy of [
+    'x="$(echo "$PR_TITLE")"',
+    'x="$(printf %s "$PR_TITLE")"',
+    'x="$(echo "$PR_TITLE" | sed s/a/b/)"',
+    'x="$(cat <<< "$PR_TITLE")"',
+    'x="$(echo "$PR_TITLE" | tr a-z A-Z)"',
+    'x="$(echo "$PR_TITLE" | cut -c1-5)"',
+    'x="$(echo "$PR_TITLE" | head -1)"',
+    "x=\"$(echo \"$PR_TITLE\" | awk '{print}')\"",
+  ]) {
+    await withFixture(t, { '.github/workflows/ci.yml': dataflowBlock([
+      copy,
+      'echo $x',
+    ]) }, (result) => {
+      assert.equal(ruleFindings(result, DATAFLOW).length, 1, copy);
+    });
+  }
+});
+
+test('actions AP16: a direct copy or a mixed assignment is still reported', async (t) => {
+  for (const copy of [
+    'x="$PR_TITLE"',
+    'x="${PR_TITLE}-suffix"',
+    'x="$(gh api "repos/x/$PR_TITLE")$PR_TITLE"',
+  ]) {
+    await withFixture(t, { '.github/workflows/ci.yml': dataflowBlock([
+      copy,
+      'echo $x',
+    ]) }, (result) => {
+      assert.equal(ruleFindings(result, DATAFLOW).length, 1, copy);
+    });
+  }
+});
+
+test('actions AP17: weak copies reaching command words, eval or paths stay reported', async (t) => {
+  for (const use of [
+    '$x --flag',
+    'eval "$x"',
+    'echo data > $x',
+  ]) {
+    await withFixture(t, { '.github/workflows/ci.yml': dataflowBlock([
+      'x="$(gh api "repos/x/$PR_TITLE" --jq .sha)"',
+      use,
+    ]) }, (result) => {
+      assert.equal(ruleFindings(result, DATAFLOW).length, 1, use);
+    });
+  }
+});
+
+test('actions AP18: unquoted reads of lookup output are no longer reported', async (t) => {
+  await withFixture(t, { '.github/workflows/ci.yml': dataflowBlock([
+    'x="$(gh api "repos/x/$PR_TITLE" --jq .sha)"',
+    'echo $x',
+  ]) }, (result) => {
+    assert.equal(ruleFindings(result, DATAFLOW).length, 0);
+  });
+});
