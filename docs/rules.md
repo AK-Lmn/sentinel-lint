@@ -164,6 +164,39 @@ spelling and action path casing stay significant. If the lockfile is absent,
 incomplete, stale or malformed for any part of the schema, the warning remains
 and reports that the action is not commit-pinned in the workflow or lockfile.
 
+## actions/unpinned-container-image
+
+**Severity:** warning. **CWE:** CWE-829.
+
+Job containers and service containers execute image code in GitHub Actions.
+Tags (including version tags and `latest`) can be replaced upstream. Pin each
+image to `repository@sha256:` followed by exactly 64 hexadecimal characters.
+A tag may precede the digest; registry ports and quoted references are supported.
+Malformed, partial and non-SHA-256 digests are reported too.
+
+The rule checks `.github/workflows/*.yml` and `.yaml`, at
+`jobs.<job>.container` (scalar or `image` mapping) and
+`jobs.<job>.services.<service>.image`. It uses the shared YAML reader, including
+flow mappings, escaped keys and aliases. Comments, scripts, arbitrary `image`
+keys and `uses: docker://...` are outside this rule. An image that is one
+expression, or whose digest comes from one, is not reported, because it can hold a
+pinned image. `node:${{ matrix.node }}` has no digest and is reported. Empty values
+are ignored. This checks pin syntax, without contacting registries
+or verifying that a digest exists. Shared aliases produce one finding per image
+scalar.
+
+```yaml
+jobs:
+  build:
+    container: node:22 # reported: a version tag is mutable too
+    services:
+      database:
+        image: postgres:latest # reported
+```
+
+Use a trusted registry's full SHA-256 digest for both references and update pins
+through a reviewed dependency update.
+
 ## actions/write-all-permissions
 
 - Severity: error
