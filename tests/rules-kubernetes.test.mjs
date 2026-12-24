@@ -1107,3 +1107,180 @@ automountServiceAccountToken: true
   assert.deepEqual(await automountFindings(t, text), []);
   assert.deepEqual(await automountFindings(t, 'kind: Pod\nspec: {automountServiceAccountToken: true}\n', 'config/pod.yaml'), []);
 });
+
+async function apparmorFindings(t, text, file = 'k8s/app.yaml') {
+  const result = await scanTree(t, { [file]: text });
+  return result.findings.filter((f) => f.ruleId === 'k8s/apparmor-profile-unconfined');
+}
+
+test('k8s/apparmor-profile-unconfined flags pod-level, container-level, and legacy annotation unconfined profiles', async (t) => {
+  const workloads = [
+    ['Pod', `kind: Pod
+metadata:
+  name: web
+  annotations:
+    container.apparmor.security.beta.kubernetes.io/app: unconfined
+spec:
+  securityContext:
+    appArmorProfile:
+      type: Unconfined
+  containers:
+  - name: app
+    securityContext:
+      appArmorProfile:
+        type: Unconfined
+`],
+    ['Deployment', `kind: Deployment
+spec:
+  template:
+    metadata:
+      annotations:
+        container.apparmor.security.beta.kubernetes.io/app: unconfined
+    spec:
+      containers:
+      - name: app
+        securityContext:
+          appArmorProfile:
+            type: Unconfined
+`],
+    ['StatefulSet', `kind: StatefulSet
+spec:
+  template:
+    spec:
+      securityContext:
+        appArmorProfile:
+          type: Unconfined
+      containers: [{name: db}]
+`],
+    ['DaemonSet', `kind: DaemonSet
+spec:
+  template:
+    spec:
+      initContainers:
+      - name: init
+        securityContext:
+          appArmorProfile:
+            type: Unconfined
+      containers: [{name: agent}]
+`],
+    ['Job', `kind: Job
+spec:
+  template:
+    spec:
+      containers:
+      - name: worker
+        securityContext:
+          appArmorProfile:
+            type: Unconfined
+`],
+    ['CronJob', `kind: CronJob
+spec:
+  jobTemplate:
+    spec:
+      template:
+        metadata:
+          annotations:
+            container.apparmor.security.beta.kubernetes.io/job: unconfined
+        spec:
+          containers: [{name: job}]
+`],
+  ];
+
+  const expectedCounts = { Pod: 3, Deployment: 2, StatefulSet: 1, DaemonSet: 1, Job: 1, CronJob: 1 };
+  for (const [kind, text] of workloads) {
+    const found = await apparmorFindings(t, text);
+    assert.equal(found.length, expectedCounts[kind], kind);
+    for (const f of found) {
+      assert.equal(f.severity, 'error');
+      assert.equal(f.cwe, 'CWE-250');
+    }
+  }
+});
+
+test('k8s/apparmor-profile-unconfined leaves RuntimeDefault, Localhost, and runtime/default clean', async (t) => {
+  const clean = `kind: Pod
+metadata:
+  name: safe
+  annotations:
+    container.apparmor.security.beta.kubernetes.io/app: runtime/default
+    other.annotation/key: unconfined
+spec:
+  securityContext:
+    appArmorProfile:
+      type: RuntimeDefault
+  containers:
+  - name: app
+    securityContext:
+      appArmorProfile:
+        type: Localhost
+        localhostProfile: profiles/audit
+`;
+  assert.deepEqual(await apparmorFindings(t, clean), []);
+  assert.deepEqual(await apparmorFindings(t, 'kind: Pod\nspec: {securityContext: {appArmorProfile: {type: Unconfined}}}\n', 'config/pod.yaml'), []);
+});
+
+test('k8s/apparmor-profile-unconfined follows merge keys to an annotation', async (t) => {
+  const name = 'container.apparmor.security.beta.kubernetes.io/app';
+  const merged = `kind: Pod
+metadata:
+  annotations:
+    <<: &base
+      ${name}: unconfined
+    team: web
+spec:
+  containers: [{name: app}]
+`;
+  assert.deepEqual((await apparmorFindings(t, merged)).map((f) => f.line), [5]);
+  const replaced = merged.replace('team: web', `${name}: runtime/default`);
+  assert.deepEqual(await apparmorFindings(t, replaced), []);
+  const first = `x-safe: &safe\n  ${name}: runtime/default\nx-open: &open\n  ${name}: unconfined\n`;
+  const pod = (merges) => `${first}kind: Pod\nmetadata:\n  annotations:\n    <<: [${merges}]\nspec:\n  containers: [{name: app}]\n`;
+  assert.deepEqual(await apparmorFindings(t, pod('*safe, *open')), []);
+  assert.deepEqual((await apparmorFindings(t, pod('*open, *safe'))).map((f) => f.line), [4]);
+});
+
+test('k8s/apparmor-profile-unconfined leaves annotations alone that Kubernetes does not read', async (t) => {
+  const text = `kind: Deployment
+metadata:
+  annotations:
+    container.apparmor.security.beta.kubernetes.io/app: unconfined
+spec:
+  template:
+    spec:
+      containers: [{name: app}]
+`;
+  assert.deepEqual(await apparmorFindings(t, text), []);
+});
+
+test('k8s/apparmor-profile-unconfined reads the annotations of every pod that shares a spec', async (t) => {
+  const pod = (name, value) => `  - {kind: Pod, metadata: {annotations: {container.apparmor.security.beta.kubernetes.io/${name}: ${value}}}, spec: *spec}`;
+  const text = ['x-spec: &spec {containers: []}', 'kind: List', 'items:', pod('a', 'runtime/default'), pod('b', 'unconfined'), pod('c', 'unconfined'), ''].join('\n');
+  assert.deepEqual((await apparmorFindings(t, text)).map((f) => f.line), [5, 6]);
+});
+
+test('k8s/apparmor-profile-unconfined reads settings from many shared mappings once', async (t) => {
+  // Every pod merges the same 800 mappings, and each of them has annotations of its own.
+  const name = 'container.apparmor.security.beta.kubernetes.io';
+  const base = Array.from({ length: 800 }, (_, i) => `  - &m${i} {annotations: {<<: *all, note: "${i}"}}`);
+  const pods = Array.from({ length: 1000 }, (_, i) => `  - {kind: Pod, metadata: {<<: *merged, name: p${i}}, spec: {containers: []}}`);
+  const text = [
+    'x-all: &all', ...Array.from({ length: 1000 }, (_, i) => `  ${name}/c${i}: ${i === 999 ? 'unconfined' : 'runtime/default'}`),
+    'x-base:', ...base, `x-merged: &merged {<<: [${base.map((_, i) => `*m${i}`).join(', ')}]}`,
+    'kind: List', 'items:', ...pods,
+    '  - {kind: Pod, spec: {securityContext: {appArmorProfile: {type: Unconfined}}}}', '',
+  ].join('\n');
+  const { findings, diagnostics } = await scanTree(t, { 'k8s/app.yaml': text });
+  const lines = findings.filter((f) => f.ruleId === 'k8s/apparmor-profile-unconfined').map((f) => f.line);
+  assert.deepEqual(lines, [1001, text.split('\n').length - 1]);
+  assert.deepEqual(diagnostics.filter((d) => d.code === 'yaml-work-limit'), []);
+});
+
+test('k8s/apparmor-profile-unconfined reads many annotations in many pods to the end', async (t) => {
+  const names = Array.from({ length: 3000 }, (_, i) => `container.apparmor.security.beta.kubernetes.io/c${i}`);
+  const base = `x-base: &base\n${names.map((name) => `  ${name}: runtime/default\n`).join('')}kind: List\nitems:\n`;
+  const pod = (annotations) => `- {kind: Pod, metadata: {annotations: ${annotations}}, spec: {containers: [{name: app}]}}\n`;
+  const start = performance.now();
+  const result = await scanTree(t, { 'k8s/app.yaml': base + pod('{<<: *base}').repeat(1000) + pod(`{"${names[0]}": unconfined}`) });
+  assert.equal(result.findings.filter((f) => f.ruleId === 'k8s/apparmor-profile-unconfined').length, 1);
+  assert.ok(performance.now() - start < 5000);
+});
