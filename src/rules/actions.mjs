@@ -1195,6 +1195,122 @@ const unpinnedContainerImage = defineRule({
   },
 });
 
+const PULL_REQUEST_TRIGGERS = new Set(['pull_request', 'pull_request_target']);
+
+/** The pull request events that start a workflow. */
+function pullRequestTriggers(model) {
+  const found = new Set();
+  const add = (node) => {
+    const name = yamlScalarNode(node)?.value.trim().toLowerCase();
+    if (PULL_REQUEST_TRIGGERS.has(name)) found.add(name);
+  };
+  for (const root of [...model.yaml.documents, ...model.yaml.strays]) {
+    for (const entry of mapEntries(root, 'on')) {
+      const value = resolveNode(entry.value);
+      if (value?.kind === 'seq') value.items.forEach(add);
+      else if (value?.kind === 'map') value.entries.forEach((trigger) => add(trigger.key));
+      else add(entry.value);
+    }
+  }
+  return found;
+}
+
+function findSelfHostedRunnerNodes(node) {
+  const hits = [];
+  const visited = new Set();
+  const queue = [node];
+  for (let index = 0; index < queue.length; index += 1) {
+    const raw = queue[index];
+    const value = resolveNode(raw);
+    if (value === null || visited.has(value)) continue;
+    visited.add(value);
+    if (value.kind === 'scalar') {
+      if (value.style !== 'empty' && value.value.trim().toLowerCase() === 'self-hosted') {
+        hits.push(raw?.kind === 'alias' ? raw : value);
+      }
+    } else if (value.kind === 'seq') {
+      for (const item of value.items) queue.push(item);
+    } else if (value.kind === 'map') {
+      for (const entry of mapEntries(value, 'labels')) queue.push(entry.value);
+    }
+  }
+  return hits;
+}
+
+/** A comparison that keeps pull requests, or at least those from forks, out of a job. */
+const STRANGER_GUARD_RE =
+  /github\.event_name\s*==\s*'(?!pull_request(?:_target)?')[^']*'|(?<!!\s?)github\.event\.pull_request\.head\.repo\.(?:full_name\s*==\s*github\.repository(?![\w.])|fork\s*==\s*false\b)|(?:^|[^=!<>])!\s*github\.event\.pull_request\.head\.repo\.fork\b(?!\s*[=!])|github\.repository\s*==\s*github\.event\.pull_request\.head\.repo\.full_name\b/i;
+
+/**
+ * True when every way through the job's own `if` keeps strangers out for each of the triggers.
+ * A form that is not known does not count.
+ */
+function hasJobStrangerGuard(jobBody, triggers) {
+  return mapEntries(jobBody, 'if').some((entry) => {
+    const scalar = yamlScalarNode(entry.value);
+    if (scalar === null || scalar.style === 'empty') return false;
+    const expressions = findExpressions(scalar.value);
+    const text = expressions.length === 1 ? expressions[0].text : scalar.value;
+    if (/!\s*\(/.test(text)) return false;
+    return text.split('||').every((part) => {
+      if (STRANGER_GUARD_RE.test(part)) return true;
+      const excluded = [...part.matchAll(/github\.event_name\s*!=\s*'([^']*)'/gi)].map((match) => match[1].toLowerCase());
+      return [...triggers].every((name) => excluded.includes(name));
+    });
+  });
+}
+
+const selfHostedRunnerOnPr = defineRule({
+  id: 'actions/self-hosted-runner-on-pr',
+  title: 'Pull request workflow executes on a self-hosted runner',
+  category: 'actions',
+  severity: 'warning',
+  cwe: 'CWE-250',
+  owasp: ['A05:2021-Security Misconfiguration'],
+  docsUrl: DOCS + 'actionsself-hosted-runner-on-pr',
+  rationale:
+    'Self-hosted runners can keep persistent filesystem state, cached credentials and access to private networks. Running pull_request or pull_request_target jobs on them lets untrusted fork pull requests execute arbitrary code in that environment unless the job limits execution.',
+  fix: 'Use GitHub-hosted ephemeral runners (such as ubuntu-latest) for pull request workflows, guard the job with an if condition checking github.event_name or github.event.pull_request.head.repo, or restrict self-hosted runners to trusted post-merge branches.',
+  appliesTo: REPOSITORY_WORKFLOW_GLOBS,
+  check(ctx) {
+    const model = readWorkflow(ctx.text);
+    reportWorkflowDiagnostics(ctx, model);
+    const triggers = pullRequestTriggers(model);
+    if (triggers.size === 0) return [];
+    const findings = [];
+    const seenJobMaps = new Set();
+    const seenJobs = new Set();
+    const seenOffsets = new Set();
+    for (const root of [...model.yaml.documents, ...model.yaml.strays]) {
+      if (root.kind !== 'map') continue;
+      for (const jobsEntry of mapEntries(root, 'jobs')) {
+        const jobMap = resolveNode(jobsEntry.value);
+        if (jobMap?.kind !== 'map' || seenJobMaps.has(jobMap)) continue;
+        seenJobMaps.add(jobMap);
+        for (const job of jobMap.entries) {
+          const jobName = yamlScalarNode(job.key)?.value ?? '';
+          const body = resolveNode(job.value);
+          if (body?.kind !== 'map' || seenJobs.has(body)) continue;
+          seenJobs.add(body);
+          if (hasJobStrangerGuard(body, triggers)) continue;
+          for (const runsOn of mapEntries(body, 'runs-on')) {
+            for (const hit of findSelfHostedRunnerNodes(runsOn.value)) {
+              const offset = hit.kind === 'scalar' ? scalarOffset(hit, 0) : hit.start;
+              if (seenOffsets.has(offset)) continue;
+              seenOffsets.add(offset);
+              findings.push({
+                ...model.yaml.position(offset),
+                message: `Job "${jobName}" sets runs-on to self-hosted in a pull request workflow. Use an ephemeral GitHub-hosted runner instead of exposing persistent infrastructure to fork code.`,
+              });
+            }
+          }
+        }
+      }
+    }
+    return findings;
+  },
+});
+
 export const actionRules = Object.freeze([
   scriptInjection,
   githubScriptInjection,
@@ -1205,4 +1321,5 @@ export const actionRules = Object.freeze([
   pullRequestTargetCheckout,
   missingPermissions,
   envFileInjection,
+  selfHostedRunnerOnPr,
 ]);

@@ -301,6 +301,29 @@ prints untrusted text to stdout. `${{ github.env }}`, `$env:GITHUB_ENV`,
 `%GITHUB_ENV%` and a `{ ... } >> file` group count as the file. Continuation lines, heredocs, CRLF input and
 multiline GitHub expressions are followed.
 
+## actions/self-hosted-runner-on-pr
+
+- Severity: warning
+- CWE: CWE-250
+- OWASP: A05:2021-Security Misconfiguration
+- Files: `.github/workflows/*.yml`, `.github/workflows/*.yaml`
+
+Flags workflows triggered by `pull_request` or `pull_request_target` when a job
+sets `runs-on` to `self-hosted`, either as a scalar string, inside a label
+array or under `runs-on.labels`. Self-hosted runners can keep workspace state,
+credentials and internal network reachability across runs, so running fork pull
+requests on them exposes persistent infrastructure to untrusted code.
+
+Jobs whose own `if` keeps strangers out are skipped, for example
+`if: github.event_name == 'push'`,
+`if: github.event.pull_request.head.repo.full_name == github.repository` or
+`if: ${{ !github.event.pull_request.head.repo.fork }}`. With `||`, every side
+needs such a comparison, and `!=` has to name each pull request event that
+starts the workflow. `if: github.event_name == 'pull_request'` lets pull
+requests in and is reported, and so is an `if` on a step, as the job has already
+started then. Runner labels that come from a matrix and runners inside a called
+reusable workflow are not followed.
+
 ## agent/bidi-unicode-override
 
 - Severity: critical
@@ -555,6 +578,48 @@ a default such as `${SOCK:-/var/run/docker.sock}` name the same file. The Docker
 so write access is effectively host root. A target path that happens to be
 `/var/run/docker.sock` without the host socket as source is not enough for a
 finding.
+
+## container/compose-cap-add-dangerous
+
+- Severity: error
+- CWE: CWE-250
+- OWASP: A05:2021-Security Misconfiguration
+- Files: Compose YAML files (`compose.yml`, `docker-compose.yaml` and variants matched by `isComposeFile`)
+
+Flags each dangerous Linux capability in a service's `cap_add` list: `ALL`,
+`SYS_ADMIN`, `NET_ADMIN`, `SYS_PTRACE`, `SYS_MODULE` and `DAC_OVERRIDE`. Lower
+case names, a `CAP_` prefix, flow lists, Compose `${VAR:-default}` expressions
+and `<<: *anchor` merge keys from shared `x-` blocks are recognized.
+
+```yaml
+services:
+  app:
+    image: example/app:1.0.0
+    cap_drop: [ALL]       # clean
+    cap_add:
+      - SYS_ADMIN         # finding
+      - NET_BIND_SERVICE  # clean
+```
+
+Unused `x-` extension blocks, comments and keys named `cap_add` nested under
+`labels` or other service fields stay clean. A service's own `cap_add` overrides
+a merged `<<` key. Shared anchors are reported once, and findings are capped at
+100 per file.
+
+## container/compose-pid-ipc-host
+
+- Severity: error
+- CWE: CWE-250
+- OWASP: A05:2021-Security Misconfiguration
+- Files: Compose YAML files
+
+Flags `pid: host` and `ipc: host` in Compose services, including quoted values,
+YAML aliases, `<<` merge keys and defaults such as `${IPC_MODE:-host}`. A
+service's own `pid` or `ipc` replaces a merged one, and keys with these names
+under `environment` or other settings stay clean. Sharing the host PID or
+IPC namespace removes process or shared-memory isolation between the container
+and the host. Remove both settings or scope IPC to `ipc: shareable` or a named
+service instead.
 
 ## k8s/privileged-container
 
