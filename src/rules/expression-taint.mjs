@@ -1335,6 +1335,7 @@ function numberGuards(commands, writes) {
       behind(index).length === 1 && behind(index)[0] === '&' && target?.length === 1 && /^\d$/.test(staticWordText(target[0].word) ?? '');
     return toDescriptor && isEnd(index + 1) ? index + 1 : -1;
   };
+  const opens = (index) => commands[index].classification.frameOps.some((operation) => operation.op === 'open');
   const leaves = (index) => {
     if (!isPlain(commands[index])) return false;
     const words = wordsOf(commands[index]);
@@ -1349,14 +1350,13 @@ function numberGuards(commands, writes) {
   };
   // The place behind an `exit` or a group that ends in one, or -1.
   const behindExit = (index) => {
-    if (leaves(index)) return endOfList(index) + 1 || -1;
+    if (!opens(index)) return leaves(index) ? endOfList(index) + 1 || -1 : -1;
     const { statement } = blocks[index];
     if (statement?.kind !== '{' || statement.opened !== index || statement.closed === -1 || !blockLeaves(blocks[index])) return -1;
     if (wordsOf(commands[statement.closed]).length !== 1) return -1;
     return endOfList(statement.closed) + 1 || -1;
   };
 
-  const opens = (index) => commands[index].classification.frameOps.some((operation) => operation.op === 'open');
   // A block at the end of a list starts a list of its own.
   for (let first = 0, last; first < commands.length; first = last > first && opens(last) ? last : last + 1) {
     last = first;
