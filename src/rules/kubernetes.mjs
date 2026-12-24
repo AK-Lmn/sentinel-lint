@@ -24,26 +24,108 @@ const BOOLEAN_TAGS = new Set(['!!bool', '!<tag:yaml.org,2002:bool>']);
 const STRING_TAGS = new Set(['!', '!!str', '!<tag:yaml.org,2002:str>']);
 const PRIVILEGED_FLAG_RE = /(?:^|[\s"',[])(--privileged)(?:=(?:true|t|1))?(?=$|[\s"',\]])/gi;
 
+/** Offset after the }} of the action that opens at `open`, or -1. */
+function helmActionEnd(text, open) {
+  let quote = null;
+  let comment = false;
+  for (let index = open + 2; index < text.length;) {
+    const char = text[index];
+    if (comment) {
+      if (char === '*' && text[index + 1] === '/') {
+        comment = false;
+        index += 2;
+      } else {
+        index += 1;
+      }
+    } else if (quote === '"') {
+      if (char === '\\') index += 2;
+      else {
+        if (char === '"') quote = null;
+        index += 1;
+      }
+    } else if (quote === '`') {
+      if (char === '`') quote = null;
+      index += 1;
+    } else if (char === '/' && text[index + 1] === '*') {
+      comment = true;
+      index += 2;
+    } else if (char === '"' || char === '`') {
+      quote = char;
+      index += 1;
+    } else if (char === '}' && text[index + 1] === '}') {
+      return index + 2;
+    } else {
+      index += 1;
+    }
+  }
+  return -1;
+}
+
+/** True when only whitespace, a key that awaits a value, or a comment is left. */
+function blankHelmLine(text) {
+  let hash = -1;
+  for (let index = 0; index < text.length; index += 1) {
+    if (text[index] === '#' && (index === 0 || text[index - 1] === ' ' || text[index - 1] === '\t')) {
+      hash = index;
+      break;
+    }
+  }
+  const structural = hash === -1 ? text : text.slice(0, hash);
+  return /^[ \t]*$/.test(structural) || /^[ \t]*\S[^:\n]*:[ \t]*$/.test(structural);
+}
+
 /**
- * Replace every {{ action }} and keep all offsets. One that stands alone, or
- * alone behind a key, becomes blank. Inside other text it becomes plain text.
+ * Replace every {{ action }} and keep all offsets. A line made only of actions
+ * becomes blank. Inside other text an action becomes plain text.
  */
 function maskHelmActions(text) {
-  let out = '';
-  let copied = 0;
-  for (let open = text.indexOf('{{'); open !== -1; open = text.indexOf('{{', copied)) {
-    const close = text.indexOf('}}', open + 2);
-    if (close === -1) break;
-    const end = close + 2;
-    const lead = text.slice(copied, open);
-    const before = lead.slice(lead.lastIndexOf('\n') + 1);
-    const beforeText = before.trimEnd();
-    const after = /^[ \t]*(?:#[^\n]*)?(?:\r?\n|$)/.test(text.slice(end, end + 200));
-    const alone = after && (beforeText === '' || (beforeText.length < before.length && beforeText.endsWith(':')));
-    out += text.slice(copied, open) + text.slice(open, end).replace(/[^\r\n]/g, alone ? ' ' : 'x');
-    copied = end;
+  const actions = [];
+  let open = text.indexOf('{{');
+  while (open !== -1) {
+    const end = helmActionEnd(text, open);
+    if (end === -1) break;
+    actions.push({ start: open, end });
+    open = text.indexOf('{{', end);
   }
-  return out + text.slice(copied);
+  if (actions.length === 0) return text;
+
+  const chars = text.split('');
+  let first = 0;
+  for (let lineStart = 0; lineStart < text.length;) {
+    const newline = text.indexOf('\n', lineStart);
+    const lineEnd = newline === -1 ? text.length : newline + 1;
+    let contentEnd = lineEnd;
+    if (contentEnd > lineStart && text[contentEnd - 1] === '\n') contentEnd -= 1;
+    if (contentEnd > lineStart && text[contentEnd - 1] === '\r') contentEnd -= 1;
+
+    while (first < actions.length && actions[first].end <= lineStart) first += 1;
+    const overlaps = [];
+    for (let index = first; index < actions.length && actions[index].start < contentEnd; index += 1) {
+      const action = actions[index];
+      if (action.end <= lineStart) continue;
+      overlaps.push({
+        start: Math.max(action.start, lineStart),
+        end: Math.min(action.end, contentEnd),
+      });
+    }
+    if (overlaps.length > 0) {
+      let residue = '';
+      let copied = lineStart;
+      for (const overlap of overlaps) {
+        residue += text.slice(copied, overlap.start);
+        copied = overlap.end;
+      }
+      residue += text.slice(copied, contentEnd);
+      const replacement = blankHelmLine(residue) ? ' ' : 'x';
+      for (const overlap of overlaps) {
+        for (let index = overlap.start; index < overlap.end; index += 1) {
+          if (chars[index] !== '\n' && chars[index] !== '\r') chars[index] = replacement;
+        }
+      }
+    }
+    lineStart = lineEnd;
+  }
+  return chars.join('');
 }
 
 /**
@@ -108,7 +190,14 @@ function readManifest(ctx) {
   if (readings === undefined) {
     const helm = ctx.text.includes('{{');
     readings = manifest.errors.length === 0 || !helm ? [manifest] : [];
-    if (helm) readings.push(readYaml(maskHelmActions(ctx.text)));
+    if (helm) {
+      const masked = readYaml(maskHelmActions(ctx.text));
+      readings.push(masked);
+      if (masked.errors.length > 0) {
+        const [error] = masked.errors;
+        ctx.diagnostic?.('yaml-syntax', `${ctx.path}: not valid YAML after Helm actions were masked at line ${error.line}, column ${error.column}: ${error.message}; the rest was still read`);
+      }
+    }
     manifests.set(ctx.file, readings);
   }
   if (readings.some((yaml) => yaml.truncated)) {
