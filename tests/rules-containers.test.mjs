@@ -520,6 +520,32 @@ test('container/compose-pid-ipc-host ignores safe namespaces and comments as nea
   assert.equal(byRule(result, 'container/compose-pid-ipc-host').length, 0);
 });
 
+test('container/compose-pid-ipc-host ignores nested environment keys such as IPC host', async (t) => {
+  const result = await composeScan(
+    t,
+    composeService(['    environment:', '      IPC: host']),
+  );
+  assert.equal(byRule(result, 'container/compose-pid-ipc-host').length, 0);
+});
+
+test('container/compose-pid-ipc-host follows merge keys and alias services', async (t) => {
+  const mergedResult = await composeScan(
+    t,
+    ['x-base: &base', '  pid: host', 'services:', '  app:', '    image: example/app:1.0.0', '    <<: *base'].join('\n'),
+  );
+  const mergedFindings = byRule(mergedResult, 'container/compose-pid-ipc-host');
+  assert.equal(mergedFindings.length, 1);
+  assert.equal(mergedFindings[0].line, 2);
+
+  const aliasedService = await composeScan(
+    t,
+    ['x-service: &svc', '  image: example/app:1.0.0', '  ipc: host', 'services:', '  app: *svc'].join('\n'),
+  );
+  const aliasFindings = byRule(aliasedService, 'container/compose-pid-ipc-host');
+  assert.equal(aliasFindings.length, 1);
+  assert.equal(aliasFindings[0].line, 3);
+});
+
 test('isDockerSocketVolumeLine accepts short syntax host socket mounts', () => {
   assert.equal(isDockerSocketVolumeLine('- /var/run/docker.sock:/var/run/docker.sock'), true);
   assert.equal(isDockerSocketVolumeLine('  - "/var/run/docker.sock:/var/run/docker.sock"'), true);

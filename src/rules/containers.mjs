@@ -14,7 +14,7 @@ import {
 import { maskShellQuotes, remoteShellMatches } from './remote-shell.mjs';
 import { unclearRemoteShell } from './shell-safety.mjs';
 import { YAML_TRUE_WORDS, readYamlFile } from './yaml-file.mjs';
-import { firstAtLeast, lowerText, readYaml, resolveNode, scalarNode, scalarOffset, visitEntries } from './yaml-reader.mjs';
+import { firstAtLeast, lowerText, mapEntries, readYaml, resolveNode, scalarNode, scalarOffset, visitEntries } from './yaml-reader.mjs';
 
 const DOCS = 'docs/rules.md#';
 const OWASP_MISCONFIGURATION = 'A05:2021-Security Misconfiguration';
@@ -761,19 +761,53 @@ const composePidIpcHost = defineRule({
   check(ctx) {
     const yaml = readYamlFile(ctx);
     const findings = [];
-    visitEntries(yaml, (entry) => {
-      const key = lowerText(scalarNode(entry.key));
-      if (key !== 'pid' && key !== 'ipc') return;
-      const value = composeValue(entry.value);
-      if (value.length >= 10 || value.toLowerCase() !== 'host') return;
-      findings.push({
-        ...yaml.position(entry.key.start),
-        message:
-          key === 'pid'
-            ? 'This Compose service sets pid: host, sharing the host process namespace. Remove it to preserve container process isolation.'
-            : 'This Compose service sets ipc: host, sharing the host IPC namespace. Remove it or use ipc: shareable instead.',
-      });
-    });
+    const seenServicesMaps = new Set();
+    const visitedMaps = new Set();
+    const seenOffsets = new Set();
+    const queue = [];
+
+    for (const root of [...yaml.documents, ...yaml.strays]) {
+      for (const servicesEntry of mapEntries(root, 'services')) {
+        const servicesMap = resolveNode(servicesEntry.value);
+        if (servicesMap?.kind !== 'map' || seenServicesMaps.has(servicesMap)) continue;
+        seenServicesMaps.add(servicesMap);
+        for (const service of servicesMap.entries) {
+          queue.push(service.value);
+        }
+      }
+    }
+
+    for (let index = 0; index < queue.length; index += 1) {
+      const node = resolveNode(queue[index]);
+      if (node === null || visitedMaps.has(node)) continue;
+      visitedMaps.add(node);
+      if (node.kind === 'seq') {
+        for (const item of node.items) queue.push(item);
+        continue;
+      }
+      if (node.kind !== 'map') continue;
+      for (const entry of node.entries) {
+        const key = lowerText(scalarNode(entry.key));
+        if (key === '<<') {
+          queue.push(entry.value);
+          continue;
+        }
+        if (key !== 'pid' && key !== 'ipc') continue;
+        const value = composeValue(entry.value);
+        if (value.length >= 10 || value.toLowerCase() !== 'host') continue;
+        const offset = entry.key.start;
+        if (seenOffsets.has(offset)) continue;
+        seenOffsets.add(offset);
+        findings.push({
+          ...yaml.position(offset),
+          message:
+            key === 'pid'
+              ? 'This Compose service sets pid: host, sharing the host process namespace. Remove it to preserve container process isolation.'
+              : 'This Compose service sets ipc: host, sharing the host IPC namespace. Remove it or use ipc: shareable instead.',
+        });
+      }
+    }
+
     return findings;
   },
 });
