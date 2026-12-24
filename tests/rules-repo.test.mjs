@@ -41,6 +41,47 @@ test('repo/hardcoded-token flags Neon keys and generated database passwords', as
   assert.ok(!JSON.stringify(result.findings).includes(password));
 });
 
+test('repo/hardcoded-token flags OpenAI project keys and Google keys that end in a hyphen', async (t) => {
+  const half = 'aB3dE6-gH9_kLm5'.repeat(4);
+  const body = `${half}T3Blbk${'FJ'}${half}`;
+  const google = `AIza${'aB3dE6gH9kLm'.repeat(3).slice(0, 34)}`;
+  const result = await scanTree(t, {
+    'src/keys.js': [
+      ...['proj', 'svcacct', 'admin'].map((kind) => `const k = "sk-${kind}-${body}-";`),
+      `const k = "sk-proj-${'aB3dE6gH9k'.repeat(4)}";`,
+      `const k = "${google}-";`,
+      `const k = "${google}Z";`,
+    ].join('\n'),
+  });
+  assert.deepEqual(
+    byRule(result, 'repo/hardcoded-token').map(({ line, message }) => [line, /Hardcoded (.*) detected/.exec(message)[1]]),
+    [
+      [1, 'OpenAI API key'],
+      [2, 'OpenAI API key'],
+      [3, 'OpenAI API key'],
+      [4, 'OpenAI API key'],
+      [5, 'Google API key'],
+      [6, 'Google API key'],
+    ],
+  );
+});
+
+test('repo/hardcoded-token leaves names and longer texts that only look like these keys clean', async (t) => {
+  const result = await scanTree(t, {
+    'src/names.css': [
+      '.sk-proj-card-header-with-a-very-long-class-name-for-the-page {}',
+      '.sk-admin-panel-2-column-layout-with-a-very-long-class-name {}',
+      '.sk-proj-myComponent2-class-name-with-a-very-long-description {}',
+      'src/sk-proj-userProfile2-settings-page-with-a-very-long-name.js',
+      'sk-proj-rotationSchedule2025-is-required-for-production-deployments',
+      'sk-svcacct-ConfigurationFileNameWithoutAnyDigitAtAll',
+      'sk-proj-aB3dE6gH9k',
+      `AIza${'aB3dE6gH9kLm'.repeat(4)}`,
+    ].join('\n'),
+  });
+  assert.deepEqual(byRule(result, 'repo/hardcoded-token'), []);
+});
+
 test('repo/hardcoded-token leaves names that only start like a Neon key clean', async (t) => {
   const result = await scanTree(t, {
     'addon.c': [
