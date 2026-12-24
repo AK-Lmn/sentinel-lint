@@ -38,6 +38,16 @@ function mayStartRegex(text, start) {
   return lineStart || REGEX_BEFORE.has(text[previous]) || REGEX_KEYWORD.test(text.slice(Math.max(0, previous - 11), previous + 1));
 }
 
+// Every character that ends a line comment, not only "\n". A break that is not
+// known here would hide the code after a comment.
+const JS_LINE_END = /[\n\r\u2028\u2029]/g;
+const PYTHON_LINE_END = /[\n\r]/g;
+
+function lineEndAfter(text, start, lineEnd) {
+  lineEnd.lastIndex = start;
+  return lineEnd.exec(text)?.index ?? text.length;
+}
+
 /**
  * Find where the regular expression literals of a text end. The returned
  * function takes the offset of a "/" and gives the offset after the closing
@@ -54,8 +64,7 @@ function regexLiteralEnds(text) {
 
   function readLine(start) {
     from = start;
-    lineEnd = text.indexOf('\n', start);
-    if (lineEnd === -1) lineEnd = text.length;
+    lineEnd = lineEndAfter(text, start, JS_LINE_END);
     const length = lineEnd - from;
     outside = new Int32Array(length + 2).fill(-1);
     inside = new Int32Array(length + 2).fill(-1);
@@ -128,8 +137,7 @@ export function maskJsSource(text, options = {}) {
     if (char === '/') {
       const next = text[index + 1];
       if (next === '/') {
-        let end = text.indexOf('\n', index);
-        if (end === -1) end = text.length;
+        const end = lineEndAfter(text, index, JS_LINE_END);
         blank(index, end);
         index = end;
         continue;
@@ -150,7 +158,7 @@ export function maskJsSource(text, options = {}) {
     } else if ((char === '"' || char === "'") && index >= openUntil[char]) {
       const start = index + 1;
       index = start;
-      while (index < text.length && text[index] !== char && text[index] !== '\n') index += text[index] === '\\' ? 2 : 1;
+      while (index < text.length && text[index] !== char && text[index] !== '\n' && text[index] !== '\r') index += text[index] === '\\' ? 2 : 1;
       if (text[index] !== char) {
         // No string stays open at the end of a line, so this is an apostrophe in JSX text.
         openUntil[char] = index;
@@ -689,8 +697,7 @@ function maskPythonSource(text) {
   while (index < text.length) {
     const char = text[index];
     if (char === '#') {
-      let end = text.indexOf('\n', index);
-      if (end === -1) end = text.length;
+      const end = lineEndAfter(text, index, PYTHON_LINE_END);
       blank(index, end);
       index = end;
       continue;
@@ -707,7 +714,7 @@ function maskPythonSource(text) {
         }
         if (triple) {
           if (text.slice(index, index + 3) === char.repeat(3)) break;
-        } else if (text[index] === char || text[index] === '\n') {
+        } else if (text[index] === char || text[index] === '\n' || text[index] === '\r') {
           break;
         }
         index += 1;

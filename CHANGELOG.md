@@ -12,6 +12,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Fixed
 
+- A comment in JavaScript or Python ends at every line break of the language, also at a lone carriage return, U+2028 or U+2029. Before, the code after such a break was read as part of the comment, and no rule saw it.
 - `repo/dangerous-html-sink` no longer reports `innerHTML` or `outerHTML` set to one plain string or `null`. Contributed by [@AK-Lmn](https://github.com/AK-Lmn) in [#133](https://github.com/draarivpatel-ui/sentinel-lint/pull/133).
 - `container/*` rules no longer read `Dockerfile.md` and lower case names with a common source code extension, such as `dockerfile.py`, as Dockerfiles. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#130](https://github.com/draarivpatel-ui/sentinel-lint/pull/130).
 - `actions/script-injection` and `actions/github-script-injection` no longer report an expression that reads untrusted input but can only be fixed text, true or false. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#131](https://github.com/draarivpatel-ui/sentinel-lint/pull/131).
