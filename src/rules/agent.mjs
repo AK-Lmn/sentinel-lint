@@ -455,6 +455,11 @@ const CURL_VALUE_RE = new RegExp(
   `^(?:-${CURL_FLAGS}[AFKTbcdeoux]|--(?:data(?:-\\w+)?|json|url-query|form(?:-string)?|upload-file|user-agent|referer|cookie|output|proxy|user|config))$`,
 );
 const WGET_VALUE_RE = /^(?:-[OPUaeio]|--(?:post-data|post-file|body-data|body-file|user-agent|referer|output-document))$/;
+// Options that send the request to another host than the address names, or read more options from a file.
+const CURL_DETOUR_RE = new RegExp(
+  `^(?:-${CURL_FLAGS}[Kx]|--(?:proxy|preproxy|proxy1\\.0|socks[45]\\w*(?:-hostname)?|connect-to|resolve|config|unix-socket|abstract-unix-socket)(?:=|$))`,
+);
+const WGET_DETOUR_RE = /^(?:-[ei]|--(?:execute|input-file|config)(?:=|$))/;
 const CURL_FLAGS_RE = new RegExp(`^-${CURL_FLAGS}$`);
 const PLAIN_FLAG_RE = /^--(?:url|silent|show-error|fail(?:-with-body)?|location|insecure|compressed|verbose|get|quiet|no-\w[\w-]*)$/;
 const VARIABLE_LABEL = String.raw`(?:\$\{?\w+\}?|\{\w+\}|<[^>]*>)`;
@@ -513,7 +518,7 @@ class RequestReader {
     const own = request.headers.filter(({ name }) => {
       const vendor = VENDOR_HOSTS.get(name.toUpperCase());
       if (vendor === undefined) return true;
-      if (!foreign.has(vendor)) foreign.set(vendor, !understood || anotherVendor(vendor, request.hosts));
+      if (!foreign.has(vendor)) foreign.set(vendor, !understood || request.detour || anotherVendor(vendor, request.hosts));
       return !foreign.get(vendor);
     });
     if (request.exact) own.forEach(this.accept);
@@ -539,7 +544,7 @@ class RequestReader {
     if (program !== undefined && !this.printsText) {
       this.finish(true);
       this.doubtful = [];
-      this.request = { wget: program.toLowerCase() === 'wget', exact: this.words === 1, headers: [], hosts: [] };
+      this.request = { wget: program.toLowerCase() === 'wget', exact: this.words === 1, detour: false, headers: [], hosts: [] };
       this.previous = '';
       return;
     }
@@ -549,6 +554,7 @@ class RequestReader {
 
     this.previous = '';
     if ((request.wget ? WGET_VALUE_RE : CURL_VALUE_RE).test(before)) return;
+    if ((request.wget ? WGET_DETOUR_RE : CURL_DETOUR_RE).test(text)) request.detour = true;
     const attached = text.startsWith('--header=') ? '--header='.length : 0;
     if (attached > 0 || before === '--header' || (before === '-H' && !request.wget)) {
       const found = AUTH_HEADER_RE.exec(bareWord(text.slice(attached), ')`'));
