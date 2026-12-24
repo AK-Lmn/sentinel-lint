@@ -241,6 +241,8 @@ test('actions/expression-dataflow reads a # and quotes as the shell does', async
     'x=$(echo a # it\'s (\necho "$T")\ntar $x',
     "x=$(printf $'\\'' ; echo \"$T\")\ntar $x",
     'x=$(case a in a) echo "$T";; esac)\ntar $x',
+    'x=$((echo "$T")\n# (note\n)\ntar $x',
+    'x=$((echo "$T") | cat)\ntar $x',
     'x=${NONE:-"$T"}\ntar $x',
     'x=${NAME/a/$T}\ntar $x',
   ]);

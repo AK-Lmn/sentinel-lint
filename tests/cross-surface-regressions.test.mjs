@@ -645,9 +645,10 @@ jobs:
   assert.equal(byRule(result, CHAIN).length, 0);
 });
 
-test('regression L1783: repeated unmatched shell openers reach the work limit once', () => {
+test('regression L1783: repeated unmatched shell openers reach a limit once', () => {
   const repeated = analyzeShellTaint(`${'$(echo'.repeat(12000)}`, []);
-  assert.equal(repeated.diagnostics.some((entry) => entry.code === 'shell-parser-work-limit'), true);
+  // The nesting limit comes first here. Both limits make the scan incomplete.
+  assert.deepEqual(repeated.diagnostics.map((entry) => entry.code), ['shell-parser-depth-limit']);
   const braced = analyzeShellTaint(`${'${TAINTED'.repeat(12000)}`, []);
   assert.equal(braced.diagnostics.some((entry) => entry.code === 'shell-parser-work-limit'), true);
 });

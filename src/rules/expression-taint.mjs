@@ -152,10 +152,14 @@ function endOfBraces(text, index, budget, depth, inDouble) {
   return -1;
 }
 
-/** From behind `$(`. */
+/** From behind `$(`. As in the shell, `$((` without a matching `))` starts a command in parentheses. */
 function endOfSubstitution(text, index, budget, depth) {
   if (depth > MAX_NESTING) return -1;
-  const arithmetic = text[index] === '(';
+  const arithmeticEnd = text[index] === '(' ? endOfCommands(text, index, budget, depth, true) : -1;
+  return arithmeticEnd === -1 ? endOfCommands(text, index, budget, depth, false) : arithmeticEnd;
+}
+
+function endOfCommands(text, index, budget, depth, arithmetic) {
   const cases = [];
   let parentheses = 1;
   let cursor = index;
@@ -183,6 +187,7 @@ function endOfSubstitution(text, index, budget, depth) {
       // The parenthesis behind a case pattern closes nothing.
       if (char === ')' && cases[cases.length - 1] !== parentheses) parentheses -= 1;
       if (parentheses === 0) return cursor;
+      if (arithmetic && parentheses === 1 && text[cursor] !== ')') return -1;
       continue;
     }
     if (wordStart && commandStart && !arithmetic) {
@@ -2007,6 +2012,11 @@ export function analyzeShellTaint(script, initialTaint, { shell = 'bash' } = {})
   const events = [];
   const diagnostics = [];
   const analyzed = analyzeShellText(text, state, events, { baseOffset: 0, depth: 0, diagnostics, doubleBrackets: DOUBLE_BRACKET_SHELLS.has(shell) });
+  // The text behind a here-document without an end is read twice. Each use counts once.
+  const inHeredoc = new Set(events.filter((event) => event.kind === 'shell-fed-heredoc').map((event) => event.start));
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    if (events[index].kind !== 'shell-fed-heredoc' && inHeredoc.has(events[index].start)) events.splice(index, 1);
+  }
   events.sort((left, right) => left.start - right.start || left.end - right.end || compareText(left.sourceEnv, right.sourceEnv));
   return { events, tokens: analyzed.tokens, heredocs: analyzed.heredocs, diagnostics };
 }
