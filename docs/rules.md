@@ -1157,6 +1157,32 @@ Remove the override so TLS verification stays enabled. For internal or
 self-signed certificates, configure the trusted CA certificate with
 `NODE_EXTRA_CA_CERTS` or the `ca` TLS option instead.
 
+## repo/python-subprocess-shell-true
+
+- Severity: error
+- CWE: CWE-78
+- Files: `**/*.py`
+
+Flags Python calls to `subprocess.run`, `subprocess.Popen`, `subprocess.call`,
+`subprocess.check_call` and `subprocess.check_output` that pass `shell=True`.
+Comments and string literals are masked so documentation or examples mentioning
+`shell=True` do not trigger findings.
+
+Invoking a system shell with `shell=True` enables OS command injection if any
+part of the command comes from untrusted input.
+
+```python
+# finding
+subprocess.run(f"echo {user_input}", shell=True)
+
+# safe
+subprocess.run(["echo", user_input], shell=False)
+subprocess.run(["echo", user_input])
+```
+
+Pass the command and its arguments as a list and omit `shell=True` (or set
+`shell=False`).
+
 ## supply-chain/lifecycle-script
 
 Severity: `error` | CWE: CWE-829 | OWASP: A08:2021-Software and Data Integrity Failures | Applies to: `**/package.json`
@@ -1231,6 +1257,34 @@ Comments are ignored. A registry value that starts with an environment
 reference such as `${NPM_REGISTRY}` is not reported, because its value is not in
 the file. Registry URLs are never repeated in the message, since they can hold
 credentials.
+
+## supply-chain/pip-extra-index-url
+
+- Severity: warning
+- CWE: CWE-427
+- OWASP: A08:2021-Software and Data Integrity Failures
+- Files: `**/requirements*.txt`, `**/pip.conf`
+
+Flags `--extra-index-url` in `requirements*.txt` files and `extra-index-url`
+(including `extra_index_url` and indented multiline values) inside a section of
+`pip.conf`. Using an extra package index makes pip query both private and public
+indexes, which enables dependency confusion if an attacker publishes the same
+package name publicly with a higher version.
+
+```text
+# finding
+--extra-index-url https://private.example.com/simple
+
+# safe
+--index-url https://combined.example.com/simple
+requests==2.32.3
+```
+
+Index URLs are never repeated in the message because they can contain
+credentials. Comments, `index-url` alone, empty values and entries outside a
+`[section]` header in `pip.conf` stay clean. Replace `extra-index-url` with a
+single `--index-url` that combines or proxies both indexes, or pin exact
+versions with hashes. Findings are capped at 100 per file.
 
 ## Adding a rule
 
