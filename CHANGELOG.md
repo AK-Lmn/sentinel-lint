@@ -4,6 +4,14 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+### Fixed
+
+- `actions/expression-dataflow` missed text from outside that a command prints for a shell to run, such as `echo "$T" | bash`, `eval "$(echo "$T")"` and `bash <(echo "$T")`, that `trap` runs later, that stands in front of a shell as in `x="$T" bash -c ...` or behind its script as an argument, and that `printf -v`, `${x:=...}` or `set --` stores. 0.5.1 no longer reported `x+="$T"` in front of such a use, which 0.5.0 did.
+- `actions/expression-dataflow` missed a name without `$` in `(( ))`, `$(( ))` and `let`, where bash runs a command in the value. It no longer reports arithmetic with a value that `[[ $T =~ ^[0-9]+$ ]]` or a similar test found to be a number, or with a count or hash that was looked up.
+- `actions/expression-dataflow` reported a here-document in `$( )` that a command such as `wc -l` only counts.
+- `agent/exfiltration-instruction` missed a second address behind `2>&1` or an output file, a proxy in a variable such as `https_proxy`, and an upload whose answer a shell runs. 0.5.0 reported these. The name of an output file no longer counts as an address.
+- The Kubernetes rules read typed lists such as `PodList` and `DeploymentList`. `k8s/allow-privilege-escalation` and `k8s/run-as-root-user` also check `ReplicaSet`, `ReplicationController` and `PodTemplate`, and `runAsUser: !!int "0"` counts as root.
+
 ## [0.5.1] - 2026-12-24
 
 A security release. Update if you use sentinel-lint to block pull requests.

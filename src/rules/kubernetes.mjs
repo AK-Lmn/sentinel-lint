@@ -21,6 +21,7 @@ const MAX_FINDINGS_PER_FILE = 100;
 // Every container can merge the same long chain of mappings.
 const MAX_MERGE_STEPS = 1_000_000;
 const BOOLEAN_TAGS = new Set(['!!bool', '!<tag:yaml.org,2002:bool>']);
+const INTEGER_TAGS = new Set(['!!int', '!<tag:yaml.org,2002:int>']);
 const STRING_TAGS = new Set(['!', '!!str', '!<tag:yaml.org,2002:str>']);
 const PRIVILEGED_FLAG_RE = /(?:^|[\s"',[])(--privileged)(?:=(?:true|t|1))?(?=$|[\s"',\]])/gi;
 
@@ -240,9 +241,9 @@ function isBoolean(value, words) {
 const isTrue = (value) => isBoolean(value, YAML_TRUE_WORDS);
 const isFalse = (value) => isBoolean(value, YAML_FALSE_WORDS);
 
-/** The number zero in any YAML spelling. */
+/** The number zero in any YAML spelling. As above, a quoted one needs a tag. */
 function isZero(value) {
-  return value !== null && value.style === 'plain' && !STRING_TAGS.has(value.tag) && /^[-+]?0(?:[0_]*(?:\.0+)?|[xob][0_]*0)$/.test(value.value);
+  return value !== null && (value.style === 'plain' ? !STRING_TAGS.has(value.tag) : INTEGER_TAGS.has(value.tag)) && /^[-+]?0(?:[0_]*(?:\.0+)?|[xob][0_]*0)$/.test(value.value);
 }
 
 /** Collects one finding for each place in the file, up to the limit. */
@@ -358,10 +359,10 @@ function follow(settings, object, path) {
 }
 
 /**
- * Calls `check` once for each pod spec of the given kinds, also in the items of
- * a List. `names` are the settings that it looks up.
+ * Calls `check` once for each pod spec, also in the items of a List or of a
+ * typed one such as PodList. `names` are the settings that it looks up.
  */
-function checkPodSpecs(ctx, supported, names, check) {
+function checkPodSpecs(ctx, names, check) {
   const { findings, add } = findingList(ctx);
   const settings = settingReader(new Set(['kind', 'items', ...names, ...[...POD_SPEC_PATHS.values()].flat()]));
   const kindsOf = (object) => settings.find(object, 'kind').map((entry) => scalarNode(entry.value)?.value);
@@ -371,8 +372,9 @@ function checkPodSpecs(ctx, supported, names, check) {
     const checked = new Set();
     const checkObject = (object, kinds) => {
       for (const kind of new Set(kinds)) {
-        if (!supported.includes(kind)) continue;
-        for (const spec of follow(settings, object, POD_SPEC_PATHS.get(kind))) {
+        const path = POD_SPEC_PATHS.get(kind);
+        if (path === undefined) continue;
+        for (const spec of follow(settings, object, path)) {
           if (checked.has(spec)) continue;
           checked.add(spec);
           check(spec, settings, addSetting);
@@ -386,10 +388,14 @@ function checkPodSpecs(ctx, supported, names, check) {
       const kinds = [...new Set(parts.flatMap(kindsOf))];
       for (const part of parts) {
         checkObject(part, kinds);
-        if (!kinds.includes('List')) continue;
+        const listed = kinds.filter((kind) => kind?.endsWith('List')).map((kind) => kind.slice(0, -'List'.length));
+        if (listed.length === 0) continue;
         for (const list of follow(settings, part, ['items'])) {
           if (list?.kind !== 'seq') continue;
-          for (const item of new Set(list.items.map(resolveNode))) checkObject(item, kindsOf(item));
+          for (const item of new Set(list.items.map(resolveNode))) {
+            const own = kindsOf(item);
+            checkObject(item, own.length > 0 ? own : listed);
+          }
         }
       }
       parts = [];
@@ -406,7 +412,6 @@ function checkPodSpecs(ctx, supported, names, check) {
   return findings;
 }
 
-const WORKLOAD_KINDS = ['Pod', 'Deployment', 'DaemonSet', 'StatefulSet', 'Job', 'CronJob'];
 const CONTAINER_KEYS = ['containers', 'initContainers', 'ephemeralContainers'];
 
 /** The different security contexts of the containers in a pod spec. */
@@ -439,7 +444,7 @@ export const hostNetworkEnabledRule = defineRule({
   fix: 'Remove hostNetwork, hostPID and hostIPC or set them to false. Expose ports through a Service and keep node level access to workloads that need it.',
   appliesTo: KUBERNETES_GLOBS,
   check(ctx) {
-    return checkPodSpecs(ctx, [...POD_SPEC_PATHS.keys()], HOST_NAMESPACE_KEYS, (spec, settings, add) => {
+    return checkPodSpecs(ctx, HOST_NAMESPACE_KEYS, (spec, settings, add) => {
       for (const key of HOST_NAMESPACE_KEYS) {
         for (const setting of settings.find(spec, key)) {
           if (isTrue(scalarNode(setting.value))) add(setting, `This pod spec sets ${key}: true and shares that namespace with the node. Remove it or set it to false.`);
@@ -462,7 +467,7 @@ export const allowPrivilegeEscalationRule = defineRule({
   fix: 'Set allowPrivilegeEscalation: false in each container securityContext to prevent child processes from gaining additional privileges.',
   appliesTo: KUBERNETES_GLOBS,
   check(ctx) {
-    return checkPodSpecs(ctx, WORKLOAD_KINDS, [...CONTAINER_KEYS, 'securityContext', 'allowPrivilegeEscalation'], (spec, settings, add) => {
+    return checkPodSpecs(ctx, [...CONTAINER_KEYS, 'securityContext', 'allowPrivilegeEscalation'], (spec, settings, add) => {
       for (const context of containerContexts(settings, spec)) {
         for (const setting of settings.find(context, 'allowPrivilegeEscalation')) {
           if (isTrue(scalarNode(setting.value))) add(setting, 'This container sets allowPrivilegeEscalation: true. Set allowPrivilegeEscalation: false in its securityContext.');
@@ -483,7 +488,7 @@ export const runAsRootUserRule = defineRule({
   fix: 'Set runAsNonRoot: true and choose a nonzero runAsUser in the pod or container securityContext.',
   appliesTo: KUBERNETES_GLOBS,
   check(ctx) {
-    return checkPodSpecs(ctx, WORKLOAD_KINDS, [...CONTAINER_KEYS, 'securityContext', 'runAsUser', 'runAsNonRoot'], (spec, settings, add) => {
+    return checkPodSpecs(ctx, [...CONTAINER_KEYS, 'securityContext', 'runAsUser', 'runAsNonRoot'], (spec, settings, add) => {
       for (const context of new Set([...follow(settings, spec, ['securityContext']), ...containerContexts(settings, spec)])) {
         for (const [key, isUnsafe, value] of [['runAsUser', isZero, '0'], ['runAsNonRoot', isFalse, 'false']]) {
           for (const setting of settings.find(context, key)) {

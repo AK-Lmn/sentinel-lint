@@ -552,7 +552,8 @@ is not reported, because Kubernetes rejects it. The rule does not render Helm te
 Reports `hostNetwork: true`, `hostPID: true` and `hostIPC: true` in a pod spec,
 one finding for each. The pod spec is located by `kind`: `Pod`, `PodTemplate`,
 `Deployment`, `StatefulSet`, `DaemonSet`, `ReplicaSet`,
-`ReplicationController`, `Job` and `CronJob`, also as items of a `List`.
+`ReplicationController`, `Job` and `CronJob`, also as items of a `List` or of a
+typed list such as `PodList`.
 
 ```yaml
 # finding
@@ -579,8 +580,7 @@ resources, are ignored.
 - Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
 
 Reports explicit `allowPrivilegeEscalation: true` in a container `securityContext`
-for `Pod`, `Deployment`, `DaemonSet`, `StatefulSet`, `Job` and `CronJob`,
-including items of a `List`. Covers `containers`, `initContainers` and
+for the same kinds and lists as `k8s/host-network-enabled`. Covers `containers`, `initContainers` and
 `ephemeralContainers`. Set the value to `false` to prevent child processes from
 gaining privileges through setuid binaries or file capabilities.
 
@@ -605,8 +605,8 @@ reported. The rule reports at most 100 findings per file.
 - CWE: CWE-250
 
 Flags explicit `runAsUser: 0` and `runAsNonRoot: false` in pod and
-container `securityContext` mappings for Pod, Deployment, DaemonSet,
-StatefulSet, Job and CronJob manifests. Regular, init and ephemeral containers
+container `securityContext` mappings for the same kinds and lists as
+`k8s/host-network-enabled`. Regular, init and ephemeral containers
 are included. Scans YAML under `k8s/`, `manifests/`, `deploy/` and `charts/`.
 
 Set `runAsNonRoot: true` and choose a nonzero `runAsUser`, for example:
