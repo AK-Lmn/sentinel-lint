@@ -834,6 +834,34 @@ legacy pod annotation `container.apparmor.security.beta.kubernetes.io/<name>: un
 This setting disables AppArmor mandatory access control restrictions. Use
 `RuntimeDefault` or `Localhost` with an approved profile.
 
+## k8s/host-port-exposed
+
+- Severity: warning
+- CWE: CWE-668
+- Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
+
+Reports a positive `hostPort` in the `ports` of `containers`, `initContainers`
+and `ephemeralContainers`, for the same kinds and lists as
+`k8s/host-network-enabled`. It opens the port on the network interface of the
+node, so clients reach the container without going through a Service, and
+depending on the network plugin also past network policies.
+
+```yaml
+kind: Pod
+spec:
+  containers:
+  - name: app
+    ports:
+    - containerPort: 8080 # clean
+    - containerPort: 9090
+      hostPort: 9090 # finding
+```
+
+`hostPort: 0` means that no port is bound and stays clean. So does a quoted
+number, which Kubernetes rejects, and a value that a Helm template fills in. A
+port with `hostIP: 127.0.0.1` is reported too, because every process on the node
+can still reach it.
+
 ## k8s/proc-mount-unmasked
 
 - Severity: error
