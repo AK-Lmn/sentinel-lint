@@ -20,7 +20,8 @@ A security release. Update if you use sentinel-lint to block pull requests.
 - Files in UTF-16 or with one NUL byte, and a `CLAUDE.md` that is a link to another file in the repository, were skipped without a word.
 - The GitHub Action scanned nothing and passed when its own folder was reached through a symbolic link, as on some self-hosted runners.
 - Crafted files could keep the scanner busy for minutes. The work for one file is now limited, and so is what all workflows of a scan together repeat through YAML aliases. Going over a limit makes the scan incomplete. The other limits are per file, so many large crafted files still take time in proportion to their number.
-- `--output` followed a link in the scanned repository to a file outside of it, and wrote the report there. The `sarif-file` of the GitHub Action did the same for a link to a file that does not exist yet. Both are now an error, also when the way out goes through several links. 0.5.0 has both faults.
+- `--output` followed a link in the scanned repository to a file outside of it, and wrote the report there. The `sarif-file` of the GitHub Action did the same for a link to a file that does not exist yet. Both are now an error, also when the way out goes through several links. 0.5.0 has both faults. A link that is put in place while the scan runs is not followed either.
+- `sentinel-lint init` created a file outside the folder when `.sentinelrc.json` was a link to a file that does not exist yet. That is now an error.
 - A file name, a configuration key or an MCP server name could write a workflow command into a CI log, or a link into the step summary.
 
 ### Changed
@@ -34,7 +35,7 @@ A security release. Update if you use sentinel-lint to block pull requests.
 
 - `container/curl-pipe-shell` and `agent/shell-override-instruction` reported every `sh -c` near a `curl` and any pipe, for example `sh -c "curl ... | tar xz"`. In a Dockerfile, a script that is plain enough to be read in full and gives nothing to a shell is no longer reported. A script with variables, backslashes, joined quotes or unknown programs still is.
 - `actions/expression-dataflow` reported an env value that can only be fixed text, true or false, for example `${{ inputs.full && '--all' || '' }}`.
-- `actions/expression-dataflow` reported variables without quotes in `[[ ]]`, where bash does not split them, and numbers, hashes and states that a known command looked up, for example `$(gh pr view "$PR" --json state --jq .state)`. The output of any other command still counts as untrusted.
+- `actions/expression-dataflow` reported variables without quotes in `[[ ]]`, where bash does not split them, and numbers, hashes and states that a known command looked up, for example `$(gh pr view "$PR" --json state --jq .state)`. Output counts as untrusted when it comes from any other command, or from a group, a loop or a `case` that untrusted text goes into. Text from a here-document inside `$( )` is not followed yet.
 - `agent/exfiltration-instruction` reported a normal API call with its own credential in the `Authorization` header of `curl` or `wget`.
 - `agent/invisible-zero-width-unicode` reported the joiners that Arabic and Indic spelling needs.
 - `repo/committed-dotenv` and `mcp/plaintext-secret` reported more kinds of placeholders, `true`, `false` and local addresses.
