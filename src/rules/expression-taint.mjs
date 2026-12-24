@@ -2876,7 +2876,10 @@ function analyzeTokens(tokens, state, events, outerContext) {
       const uses = kind === 'arguments' ? [...positionalUses(target.operands, preCommandState, context).values()] : [];
       if (uses.length > 0) addTaint(target.name, { ...uses[0], copyName: target.name, number: false }, canClearTaint);
       // What an assignment gave the name stays: a later `read` is not followed.
-      else if (target !== null && canClearTaint && state.get(target.name)?.stored === true) store(target.name, undefined);
+      else if (target !== null && canClearTaint) {
+        const current = state.get(target.name);
+        if (current !== undefined) store(target.name, current.stored === true ? undefined : { ...current, derived: true });
+      }
     }
 
     const newArguments = resolved.commandName === 'set' && !command.inFunctionBody ? positionalWords(words, resolved.effectiveIndex) : null;
