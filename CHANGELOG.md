@@ -20,6 +20,9 @@ A security release. Update if you use sentinel-lint to block pull requests.
 - Files in UTF-16 or with one NUL byte, and a `CLAUDE.md` that is a link to another file in the repository, were skipped without a word.
 - The GitHub Action scanned nothing and passed when its own folder was reached through a symbolic link, as on some self-hosted runners.
 - Crafted files could keep the scanner busy for minutes. The work for one file is now limited, and so is what all workflows of a scan together repeat through YAML aliases. Going over a limit makes the scan incomplete. The other limits are per file, so many large crafted files still take time in proportion to their number.
+- `container/secret-in-layer` could run out of memory on a small Dockerfile with many long output paths. Path and copy work is now bounded, one `RUN` follows at most 1000 writes of secret data or file removals, and reaching a limit makes the scan incomplete.
+- The Kubernetes rules could miss settings in a Helm chart when several template actions shared one line, or when `}}` appeared inside a string, raw string or template comment. Action ends are now read with those forms, a line made only of actions is blank, and a YAML error left after masking is reported once for the file.
+- A here-document body line that starts with the delimiter and `)` ends the body in bash but not in every shell. When a later strict delimiter makes the two readings different, the scan is now marked incomplete instead of following only the bash reading.
 - `--output` followed a link in the scanned repository to a file outside of it, and wrote the report there. The `sarif-file` of the GitHub Action did the same for a link to a file that does not exist yet. Both are now an error, also when the way out goes through several links. 0.5.0 has both faults. A link that is put in place while the scan runs is not followed either.
 - `sentinel-lint init` created a file outside the folder when `.sentinelrc.json` was a link to a file that does not exist yet, and `init --force` overwrote an existing file outside the folder through such a link. Both are now an error.
 - A file name, a configuration key or an MCP server name could write a workflow command into a CI log, or a link into the step summary.
@@ -39,6 +42,7 @@ A security release. Update if you use sentinel-lint to block pull requests.
 - `agent/exfiltration-instruction` reported a normal API call with its own credential in the `Authorization` header of `curl` or `wget`.
 - `agent/invisible-zero-width-unicode` reported the joiners that Arabic and Indic spelling needs.
 - `repo/committed-dotenv` and `mcp/plaintext-secret` reported more kinds of placeholders, `true`, `false` and local addresses.
+- One broken Kubernetes manifest no longer produces the same YAML syntax diagnostic once for each Kubernetes rule.
 
 ### Added
 
@@ -67,8 +71,8 @@ A security release. Update if you use sentinel-lint to block pull requests.
   - a file or folder that cannot be read, or folders more than 32 levels deep
   - a rule or plugin that fails, or a file that is too large or too deeply nested for a rule
   - a file with more findings of one rule than the rule lists: 50 for tokens and hidden characters, 100 for some other rules
-  - a workflow script with text from outside in which a quote or a command substitution never closes
-  - a file that goes over a work limit, for example one that repeats a large block through YAML aliases or holds many quotes or lists that never close
+  - a workflow script with text from outside in which a quote or a command substitution never closes, or with a here-document ending that shells read in different ways
+  - a file that goes over a work limit, for example one that repeats a large block through YAML aliases or holds many quotes or lists that never close. The container secret rule has its own limit for long paths, copies between stages and more than 1000 writes of secret data or file removals in one `RUN`
 
   Raise the limit or exclude the path. `--fail-on off` and `fail-on: none` still never fail after a scan.
 - An unsafe expression in a YAML comment is no longer reported, because GitHub never runs it.

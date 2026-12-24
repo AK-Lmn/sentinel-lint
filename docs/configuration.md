@@ -74,8 +74,8 @@ A scan is incomplete when a finding could be missing:
 - one of those names as a symbolic link to a file that the scan did not read
 - a rule or plugin that failed, or a file that is too large or too deeply nested for a rule
 - a file with more findings of one rule than the rule lists. That is 50 for tokens and hidden characters and 100 for some other rules
-- a workflow script with text from outside in which a quote or a command substitution never closes
-- a file that goes over a work limit, for example one that repeats a large block through YAML aliases or holds many quotes or lists that never close. For workflows there is also a limit on what all files of a scan together repeat through aliases
+- a workflow script with text from outside in which a quote or a command substitution never closes, or with a here-document ending that shells read in different ways
+- a file that goes over a work limit, for example one that repeats a large block through YAML aliases or holds many quotes or lists that never close. For workflows there is also a limit on what all files of a scan together repeat through aliases. The container secret rule has its own limit for long paths, copies between stages and more than 1000 writes of secret data or file removals in one `RUN`
 
 The reports name every reason, `summary.complete` is `false` in JSON and
 `executionSuccessful` is `false` in SARIF. To get a complete scan, raise the

@@ -100,7 +100,9 @@ workflow env propagation, step or job outputs, matrix, artifact or cache
 handoff, composite input propagation, PowerShell or cmd parsing, the full shell
 grammar or control flow, command output, or cross-step file dataflow. Direct
 untrusted `${{ ... }}` interpolation in `run:` remains owned by
-`actions/script-injection` and is not double-counted here.
+`actions/script-injection` and is not double-counted here. If a here-document
+ending is shell dependent, the scan is marked incomplete instead of choosing one
+reading silently.
 
 Related evidence identifies the env assignment, the first copy assignment when
 one is present, and up to four unsafe shell uses. Additional uses are omitted
@@ -463,8 +465,10 @@ heredocs, and it does not follow files moved with `cp` or `mv`, secrets copied
 from the build context or a mounted secret that a command writes to a file. It
 does not know which files commands such as `npm config set` write, or that
 `env > file` and `printenv > file` write out every build argument. A path longer
-than 4096 characters is not followed. A stage that is built on its own with
-`--target` is treated as a build stage.
+than 4096 characters is not followed. In one `RUN`, at most 1000 writes of secret
+data or file removals are followed. Long paths and copies are bounded by a work
+limit. Reaching either limit makes the scan incomplete. A stage that is built
+on its own with `--target` is treated as a build stage.
 
 ## container/privileged-mode
 
