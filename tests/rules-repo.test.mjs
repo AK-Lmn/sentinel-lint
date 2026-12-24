@@ -474,13 +474,15 @@ test('repo/tls-reject-unauthorized-false flags rejectUnauthorized false forms', 
       '};',
       "const c = { 'rejectUnauthorized': false };",
       'const d = { "rejectUnauthorized": false };',
+      'const e = { rejectUnauthorized: false as const };',
+      'const f = { rejectUnauthorized: false satisfies boolean };',
     ].join('\n') + '\n',
   });
   const findings = byRule(result, 'repo/tls-reject-unauthorized-false');
-  assert.equal(findings.length, 4);
+  assert.equal(findings.length, 6);
   assert.deepEqual(
     findings.map((finding) => finding.line),
-    [1, 3, 6, 7],
+    [1, 3, 6, 7, 8, 9],
   );
   assert.ok(findings.every((finding) => /rejectUnauthorized/.test(finding.message)));
 });
