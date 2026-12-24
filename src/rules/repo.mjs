@@ -468,7 +468,8 @@ function isDotenvPlaceholder(rawValue) {
   if (quoted) {
     value = (quoted[1] ?? quoted[2]).trim();
   } else if (!value.startsWith('"') && !value.startsWith("'")) {
-    value = value.split('#', 1)[0].trim();
+    // As in a shell, a comment starts after a blank. Any other # is in the value.
+    value = value.split(/(?:^|\s)#/, 1)[0].trim();
   }
 
   if (value === '') return true;

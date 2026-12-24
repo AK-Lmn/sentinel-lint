@@ -393,6 +393,8 @@ test('repo/committed-dotenv reports a real looking value beside a placeholder wo
     `http://localhost:3000/mcp?api_key=${HEX}`,
     'http://localhost:3000/mcp?password=hunter',
     `"http://127.0.0.1/#access_token=${HEX}"`,
+    `http://127.0.0.1/#access_token=${HEX}`,
+    `true#${HEX}`,
     `http://localhost:3000/hooks/${HEX}`,
     `https://${HEX}@localhost/x`,
     `https://${TOKEN}@localhost/x`,
