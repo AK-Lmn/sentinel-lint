@@ -26,7 +26,7 @@ sentinel-lint finds the security mistakes that hide in configuration: GitHub
 Actions workflows, MCP manifests, AI agent instruction files, Dockerfiles and
 Compose files. It tells you what is wrong, where it is and how to fix it.
 
-It ships **47 security rules**, runs offline and has no runtime dependencies.
+It ships **48 security rules**, runs offline and has no runtime dependencies.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/draarivpatel-ui/sentinel-lint/main/.github/assets/demo.png" width="820" alt="sentinel-lint scanning the bundled vulnerable example and reporting one critical, two error and one warning finding">
@@ -83,7 +83,7 @@ To see findings in the Security tab of your repository, follow the
 | ---- | ----- | -------- |
 | GitHub Actions | 9 | Script injection, unpinned actions, `write-all` tokens, fork code in `pull_request_target` |
 | AI agent instructions | 4 | Hidden Unicode, remote shell installers, instructions that leak keys |
-| Containers | 8 | Root users, privileged mode, mounted Docker sockets, secrets in image layers, `curl` piped to a shell |
+| Containers | 9 | Root users, privileged mode, dangerous `cap_add` capabilities, mounted Docker sockets, secrets in image layers, `curl` piped to a shell |
 | Kubernetes | 6 | Privileged containers, root users, privilege escalation, dangerous capabilities, host namespaces and `hostPath` volumes in manifests and Helm charts |
 | CircleCI | 1 | Orbs on `volatile`, major-only or missing versions |
 | MCP manifests | 8 | Plaintext credentials, unpinned packages, whole-disk file access |
@@ -92,7 +92,7 @@ To see findings in the Security tab of your repository, follow the
 | Attack chains | 1 | Weak CI combined with risky agent or MCP settings in one repository |
 
 <details>
-<summary><b>See all 47 rules</b></summary>
+<summary><b>See all 48 rules</b></summary>
 
 | Rule | Severity | Catches |
 | ---- | -------- | ------- |
@@ -117,6 +117,7 @@ To see findings in the Security tab of your repository, follow the
 | [`container/privileged-mode`](docs/rules.md#containerprivileged-mode) | critical | Compose service sets `privileged: true` |
 | [`container/host-network`](docs/rules.md#containerhost-network) | error | Compose service uses `network_mode: host` |
 | [`container/docker-socket-mount`](docs/rules.md#containerdocker-socket-mount) | critical | Compose service mounts `/var/run/docker.sock` |
+| [`container/compose-cap-add-dangerous`](docs/rules.md#containercompose-cap-add-dangerous) | error | Compose service adds a dangerous Linux capability via `cap_add` |
 | [`k8s/privileged-container`](docs/rules.md#k8sprivileged-container) | critical | Kubernetes container sets `privileged: true` or passes `--privileged` |
 | [`k8s/host-network-enabled`](docs/rules.md#k8shost-network-enabled) | error | Kubernetes pod spec sets `hostNetwork`, `hostPID` or `hostIPC` to `true` |
 | [`k8s/allow-privilege-escalation`](docs/rules.md#k8sallow-privilege-escalation) | error | Kubernetes container security context sets `allowPrivilegeEscalation: true` |
