@@ -155,6 +155,8 @@ function captureBracedVariable(text, dollarIndex, budget = null) {
     cursor += 1;
   }
   const name = text.slice(nameStart, cursor);
+  const operator = /^:?\+/.exec(text.slice(cursor, cursor + 2));
+  const alternativeStart = operator === null ? null : cursor + operator[0].length;
   let depth = 1;
   let quote = null;
   let escaped = false;
@@ -185,7 +187,7 @@ function captureBracedVariable(text, dollarIndex, budget = null) {
     if (char === '}') {
       depth -= 1;
       if (depth === 0) {
-        return { name, endIndex: cursor + 1 };
+        return { name, endIndex: cursor + 1, alternativeStart };
       }
     }
     cursor += 1;
@@ -392,6 +394,19 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
       if (text.startsWith('${', index)) {
         const capture = captureBracedVariable(text, index, budget);
         if (capture !== null) {
+          const alternative = capture.alternativeStart;
+          if (alternative !== null && depth < 8) {
+            // ${NAME:+word} never prints NAME itself, only the word.
+            addPart({ kind: 'alternative', start: baseOffset + index, end: baseOffset + capture.endIndex });
+            const alternativeText = text.slice(alternative, capture.endIndex - 1);
+            // A single quote is an ordinary character between double quotes.
+            const inner = lexShell(quote === '"' ? alternativeText.replace(/'/g, ' ') : alternativeText, baseOffset + alternative, depth + 1, diagnostics, budget);
+            for (const part of inner.flatMap((token) => token.parts ?? [])) {
+              if (part.kind !== 'literal') addPart(quote === '"' ? { ...part, quoted: 'double' } : part);
+            }
+            index = capture.endIndex;
+            continue;
+          }
           addPart({
             kind: 'var',
             name: capture.name,
@@ -613,6 +628,18 @@ function maskHeredocBodies(script, heredocs) {
     }
   }
   return chars.join('');
+}
+
+/** Names the script defines as functions, which then hide the programs of that name. */
+function definedFunctionNames(tokens) {
+  const names = new Set();
+  for (let index = 0; index < tokens.length; index += 1) {
+    const name = staticWordText(tokens[index].type === 'word' ? tokens[index] : null);
+    if (name === null) continue;
+    if (name === 'function' && tokens[index + 1]?.type === 'word') names.add(staticWordText(tokens[index + 1]));
+    if (tokens[index + 1]?.operator === '(' && tokens[index + 2]?.operator === ')') names.add(name);
+  }
+  return names;
 }
 
 function collectFunctionBodyWords(tokens) {
@@ -848,6 +875,7 @@ function splitSimpleCommands(tokens) {
       current.executionCertain = !uncertainContext && !opensControl;
       current.groupFrame = innermostGroup();
       current.appliesGroupBuffers = [];
+      current.pipesToNext = options.pipeline === true;
       commands.push(current);
 
       const openedGroups = [];
@@ -995,160 +1023,192 @@ function stateWithLiveAssignments(preCommandState, state) {
   return { get: (name) => state.get(name) ?? preCommandState.get(name) };
 }
 
-function firstTaintedUseInAssignment(word, state, context) {
+/** A use of the attacker's own text wins over a use of a plain lookup result. */
+function strongerUse(left, right) {
+  if (left === null) return right;
+  if (right === null) return left;
+  return left.level === 'full' ? left : right.level === 'full' ? right : left;
+}
+
+const QUIET_COMMANDS = new Set(['[', '[[', 'test', ':', 'true', 'false', 'exit', 'return']);
+const DIGEST_COMMANDS = new Set(['cksum', 'md5sum', 'sha1sum', 'sha256sum', 'sha512sum', 'shasum', 'wc']);
+const ARGUMENT_COPIES = new Set(['echo', 'printf']);
+const INPUT_COPIES = new Set(['awk', 'cat', 'cut', 'grep', 'head', 'sed', 'sort', 'tac', 'tail', 'tr', 'uniq']);
+const GH_LOOKUPS = new Set(['api', 'cache', 'issue', 'label', 'pr', 'release', 'repo', 'run', 'search', 'workflow']);
+// GitHub fills these fields with a number, a hash, a date or a word of its own.
+const PLAIN_JSON_FIELDS = new Set([
+  'additions', 'attempt', 'baseRefOid', 'changedFiles', 'changed_files', 'conclusion', 'count', 'createdAt', 'created_at',
+  'databaseId', 'deletions', 'draft', 'fork', 'headRefOid', 'headSha', 'head_sha', 'id', 'isDraft', 'isFork', 'mergeStateStatus',
+  'merge_commit_sha', 'mergeable', 'merged', 'mergedAt', 'merged_at', 'node_id', 'number', 'oid', 'private', 'run_attempt',
+  'run_id', 'run_number', 'sha', 'size', 'state', 'status', 'total_count', 'updatedAt', 'updated_at',
+]);
+const PLAIN_JQ_WORDS = new Set([
+  'all', 'and', 'any', 'contains', 'empty', 'endswith', 'false', 'first', 'last', 'length', 'map', 'max_by', 'min_by', 'not',
+  'null', 'or', 'reverse', 'select', 'sort_by', 'startswith', 'test', 'true', 'unique',
+]);
+const PLAIN_JQ_RESULT_RE = /^(?:length|\.(?:[A-Za-z_]\w*|\[[0-9-]*\])(?:\.?\[[0-9-]*\]|\.[A-Za-z_]\w*)*)(?:\s*\/\/\s*(?:empty|null|false|true|[0-9]+|""))?$/;
+const MAX_JQ_FILTER_LENGTH = 1000;
+
+/**
+ * True for a jq filter that can only print a plain field of a GitHub answer or
+ * a length. A filter that builds, assigns or decodes anything can put free
+ * text under such a name, so every word in it has to be a known one.
+ */
+function isPlainJqFilter(filter) {
+  if (filter === null || filter.length > MAX_JQ_FILTER_LENGTH || /[#{]|\\\(|[^=!<>]=[^=]/.test(filter)) return false;
+  const code = filter.replace(/"(?:[^"\\]|\\.)*"/g, '""');
+  for (const [word] of code.matchAll(/[.$]?[A-Za-z_]\w*/g)) {
+    if (/^[A-Za-z_]/.test(word) && !PLAIN_JQ_WORDS.has(word)) return false;
+  }
+  const result = code.slice(code.lastIndexOf('|') + 1).trim();
+  if (!PLAIN_JQ_RESULT_RE.test(result)) return false;
+  const path = result.split('//', 1)[0].trim();
+  return path === 'length' || PLAIN_JSON_FIELDS.has(/([A-Za-z_]\w*)[^A-Za-z_]*$/.exec(path)?.[1]);
+}
+
+function isPlainGhLookup(args) {
+  if (!GH_LOOKUPS.has(args[0])) return false;
+  const filters = [];
+  for (let index = 1; index < args.length; index += 1) {
+    const text = args[index];
+    if (text === null) continue;
+    if (/^(?:-i|-t|--include|--template|--verbose)(?:=|$)/.test(text)) return false;
+    if (text === '-q' || text === '--jq') filters.push(args[index + 1] ?? null);
+    else if (text.startsWith('--jq=')) filters.push(text.slice('--jq='.length));
+    else if (text.startsWith('-q')) return false;
+  }
+  return filters.length === 1 && isPlainJqFilter(filters[0]);
+}
+
+function isPlainGitLookup(args) {
+  const [command, ...options] = args[0] === '-C' ? args.slice(2) : args;
+  if (command === 'merge-base') return true;
+  if (command === 'rev-list') return options.includes('--count');
+  // Without --verify, git prints an argument it does not know as it is.
+  return command === 'rev-parse' && options.includes('--verify') && !options.some((text) => /^--(?:abbrev-ref|symbolic|sq)/.test(text ?? ''));
+}
+
+/** Only the time text comes from the attacker, and a fixed format prints it. */
+function isPlainDate(args) {
+  return args.some((text) => text?.startsWith('+')) &&
+    args.every((text, index) => text !== null || args[index - 1] === '-d' || args[index - 1] === '--date');
+}
+
+/**
+ * What a command does with attacker text it gets: `plain` prints a number, a
+ * hash or a fixed word instead of it, `arguments` and `input` copy it from
+ * there. Any other command can print the text, so it counts as `other`.
+ */
+function commandOutputKind(command, words, context) {
+  const { candidates, identityCertain, frameOps, prefixEnd } = command.classification;
+  if (candidates.length === 0) {
+    return frameOps.length === 1 && frameOps[0].kind === 'case' && prefixEnd === 1 ? 'plain' : 'other';
+  }
+  const { commandName, baseName, effectiveIndex } = candidates[0];
+  if (candidates.length > 1 || identityCertain !== true || commandName === null || context.functionNames?.has(commandName)) return 'other';
+  const args = words.slice(effectiveIndex + 1).map(staticWordText);
+  if (QUIET_COMMANDS.has(baseName)) return 'plain';
+  if (ARGUMENT_COPIES.has(baseName)) return 'arguments';
+  if (DIGEST_COMMANDS.has(baseName)) return args.includes(null) ? 'other' : 'plain';
+  if (baseName === 'grep' && !args.includes(null) && /^(?:--count|-[EFGPhisvwx]*c[EFGPhisvwx]*)$/.test(args[0] ?? '')) return 'plain';
+  if (INPUT_COPIES.has(baseName)) return 'input';
+  const plain =
+    (baseName === 'gh' && isPlainGhLookup(args)) ||
+    (baseName === 'git' && isPlainGitLookup(args)) ||
+    (baseName === 'date' && isPlainDate(args));
+  return plain ? 'plain' : 'other';
+}
+
+/** True when error text, which can repeat an argument, joins the output. */
+function mergesErrorOutput(tokens) {
+  return tokens.some((token, index) => {
+    const next = tokens[index + 1];
+    if (token.type !== 'operator' || next?.type !== 'operator' || next.operator !== '&' || next.start !== token.end) return false;
+    return token.operator === '|' || (token.operator === '>' && staticWordText(tokens[index + 2]) !== '2');
+  });
+}
+
+/** The strongest tainted use in some word parts, with the level it leaves in a copy. */
+function strongestUse(parts, state, context, depth) {
+  let found = null;
   let incomplete = false;
-
-  function scanParts(parts, depth) {
-    for (const part of parts) {
-      if (!chargeAnalysisWork(context, 1)) {
-        incomplete = true;
-        return null;
-      }
-      const provenance = part.kind === 'var' ? state.get(part.name) : undefined;
-      if (provenance !== undefined) return { part, provenance };
-      if (part.kind === 'substitution' && depth < 8) {
-        const nested = scanTokens(part.tokens, depth + 1);
-        if (nested !== null || incomplete) return nested;
-      }
-    }
-    return null;
-  }
-
-  function scanTokens(tokens, depth) {
-    for (const token of tokens) {
-      if (token.type !== 'word') continue;
-      const nested = scanParts(token.parts, depth);
-      if (nested !== null || incomplete) return nested;
-    }
-    return null;
-  }
-
-  return { use: scanParts(word.parts, 0), incomplete };
-}
-
-const PASSTHROUGH_COMMANDS = new Set(['echo', 'printf', 'cat', 'tr', 'sed', 'cut', 'head', 'awk']);
-
-function commandStaticBaseName(words) {
-  for (const word of words) {
-    if (assignmentInfo(word) !== null) continue;
-    const text = staticWordText(word);
-    if (text === null) return null;
-    return commandBaseName(text);
-  }
-  return null;
-}
-
-function partsTaintedUse(parts, state, context, depth) {
   for (const part of parts) {
-    if (!chargeAnalysisWork(context, 1)) return { use: null, incomplete: true };
+    if (!chargeAnalysisWork(context, 1)) return { found, incomplete: true };
     if (part.kind === 'var') {
       const provenance = state.get(part.name);
-      if (provenance !== undefined) return { use: { part, provenance }, incomplete: false };
-      continue;
+      if (provenance !== undefined) found = strongerUse(found, { part, provenance, level: provenance.weak === true ? 'weak' : 'full' });
+    } else if (part.kind === 'substitution' && depth < 8) {
+      const nested = outputTaint(part.tokens, state, context, depth + 1);
+      found = strongerUse(found, nested.found);
+      incomplete ||= nested.incomplete;
     }
-    if (part.kind === 'substitution' && depth < 8) {
-      const nested = tokensTaintedUse(part.tokens, state, context, depth + 1);
-      if (nested.use !== null || nested.incomplete) return nested;
-    }
+    if (found?.level === 'full') break;
   }
-  return { use: null, incomplete: false };
-}
-
-function tokensTaintedUse(tokens, state, context, depth) {
-  for (const token of tokens) {
-    if (token.type !== 'word') continue;
-    const found = partsTaintedUse(token.parts, state, context, depth);
-    if (found.use !== null || found.incomplete) return found;
-  }
-  return { use: null, incomplete: false };
+  return { found, incomplete };
 }
 
 /**
- * Whether one command substitution passes attacker text into its own output.
- * echo, printf, cat, tr, sed, cut, head and awk reshape their input, so the
- * output still is the input. Everything else (gh api, jq reading fixed files,
- * git, date, ...) produces its own data: the tainted text only selects what is
- * fetched, so the output is weakly tainted at most.
+ * How attacker text reaches the output of one command substitution. Only
+ * commands that are known to print something of their own lower it, so an
+ * unknown command, a loop or a copy inside the substitution keeps it.
  */
-function substitutionTaintLevel(part, state, context) {
-  let level = null;
+function outputTaint(tokens, state, context, depth) {
+  let found = null;
   let incomplete = false;
-  let firstUse = null;
-  const commands = splitSimpleCommands(part.tokens);
-  for (const command of commands) {
-    const words = [];
-    const scanItems = [];
-    for (const item of command) {
-      if (item.type === 'word') words.push(item.word);
-      if (item.word !== undefined) scanItems.push(item.word);
+  let piped = null;
+  const mixed = mergesErrorOutput(tokens);
+  for (const command of splitSimpleCommands(tokens)) {
+    let fromArguments = null;
+    let fromInput = null;
+    for (const [index, item] of command.entries()) {
+      if (item.word === undefined) continue;
+      const use = strongestUse(item.word.parts, state, context, depth);
+      incomplete ||= use.incomplete;
+      if (use.found === null) continue;
+      const hereString = item.type === 'redirection-target' && item.operator === '<' && command[index - 2]?.token?.operator === '<<';
+      if (hereString) fromInput = strongerUse(fromInput, use.found);
+      else fromArguments = strongerUse(fromArguments, item.type === 'word' ? use.found : { ...use.found, level: 'full' });
     }
-    for (const word of scanItems) {
-      const found = partsTaintedUse(word.parts, state, context, 0);
-      if (found.incomplete) incomplete = true;
-      if (found.use === null) continue;
-      if (firstUse === null) firstUse = found.use;
-      const name = commandStaticBaseName(words);
-      if (name !== null && PASSTHROUGH_COMMANDS.has(name) && found.use.provenance.weak !== true) {
-        return { level: 'full', use: found.use, incomplete };
-      }
-      level = 'weak';
-    }
+    fromInput = strongerUse(fromInput, piped);
+    piped = null;
+    const any = strongerUse(fromArguments, fromInput);
+    if (any === null) continue;
+    const words = command.filter((item) => item.type === 'word').map((item) => item.word);
+    const kind = commandOutputKind(command, words, context);
+    let output = { ...any, level: 'full' };
+    if (kind === 'plain' && !mixed) output = { ...any, level: 'weak' };
+    else if (kind === 'arguments') output = fromArguments;
+    else if (kind === 'input' && fromArguments === null) output = fromInput;
+    if (command.pipesToNext === true) piped = output;
+    else found = strongerUse(found, output);
   }
-  return { level, use: firstUse, incomplete };
+  return { found: strongerUse(found, piped), incomplete };
 }
 
 /**
- * How the value of one assignment is tainted. A use of the tainted text
- * outside any command substitution, or inside a pass-through command, copies
- * the text itself (full). A use inside any other command substitution only
- * steers what that command fetches or computes (weak), so later data reads of
- * the copy are not attacker controlled, while command words, eval, shell -c,
- * redirections and shell-fed heredocs stay reported.
+ * How the value of one assignment is tainted: `full` when it can hold the
+ * attacker's text, `weak` when that text only chose which number, hash or
+ * state was looked up. Weak copies are fine as data, while command words,
+ * eval, shell -c, redirections and shell-fed heredocs stay reported.
  */
-function assignmentTaintLevel(word, state, context) {
-  let level = null;
-  let firstUse = null;
-  let incomplete = false;
-  for (const part of word.parts) {
-    if (!chargeAnalysisWork(context, 1)) {
-      incomplete = true;
-      break;
-    }
-    if (part.kind === 'var') {
-      const provenance = state.get(part.name);
-      if (provenance === undefined) continue;
-      if (firstUse === null) firstUse = { part, provenance };
-      if (provenance.weak !== true) {
-        level = 'full';
-        break;
-      }
-      level = 'weak';
-      continue;
-    }
-    if (part.kind === 'substitution') {
-      const nested = substitutionTaintLevel(part, state, context);
-      if (nested.incomplete) incomplete = true;
-      if (nested.use !== null && firstUse === null) firstUse = nested.use;
-      if (nested.level === 'full') {
-        level = 'full';
-        break;
-      }
-      if (nested.level === 'weak') level = 'weak';
-    }
-  }
-  if (incomplete && level === null && firstUse !== null) level = 'full';
-  return { level, use: firstUse, incomplete };
+function assignmentTaint(word, state, context) {
+  const { found, incomplete } = strongestUse(word.parts, state, context, 0);
+  return { use: found, level: found !== null && incomplete ? 'full' : found?.level ?? null, incomplete };
 }
 
-function propagateAssignment(word, state, scanState, canClear, context, clearName, keep, noteTaintAddition = null) {
+function propagateAssignment(word, state, scanState, canClear, mustRun, context, clearName, keep, noteTaintAddition = null) {
   const assignment = assignmentInfo(word);
   if (assignment === null) return false;
-  const scan = assignmentTaintLevel(word, scanState, context);
+  const scan = assignmentTaint(word, scanState, context);
   if (scan.use === null) {
     const hasSubstitution = word.parts.some((part) => part.kind === 'substitution');
     if (canClear && scan.incomplete !== true && !hasSubstitution) clearName(assignment.name);
     return true;
   }
+  const weak = scan.level === 'weak';
+  const current = state.get(assignment.name);
+  // The attacker's text stays in the name when this assignment may not run.
+  if (weak && !mustRun && current !== undefined && current.weak !== true) return true;
   keep(assignment.name);
   state.set(assignment.name, {
     sourceEnv: scan.use.provenance.sourceEnv,
@@ -1156,7 +1216,7 @@ function propagateAssignment(word, state, scanState, canClear, context, clearNam
     copyName: assignment.name,
     copyStart: word.start,
     copyEnd: word.end,
-    weak: scan.level === 'weak' || scan.use.provenance.weak === true,
+    weak,
   });
   if (noteTaintAddition !== null) noteTaintAddition(assignment.name);
   return true;
@@ -1646,6 +1706,7 @@ function analyzeTokens(tokens, state, events, context) {
           state,
           assignmentScanState,
           canClearTaint,
+          canClearTaint && (command.groupFrame ?? null) === null,
           context,
           clearName,
           keep,
@@ -1728,6 +1789,7 @@ function analyzeShellText(text, initialState, events, options) {
   const masked = maskHeredocBodies(text, heredocs);
   const tokens = lexShell(masked, baseOffset, depth, diagnostics, lexBudget);
   analyzeTokens(tokens, initialState, events, {
+    functionNames: definedFunctionNames(tokens),
     depth,
     diagnostics,
     budget: analysisBudget,
