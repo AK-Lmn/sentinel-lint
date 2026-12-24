@@ -800,6 +800,20 @@ written in any YAML form: block, flow, JSON, an alias or a `<<` merge key. Helm
 templates are not rendered, so a templated name is not reported. The rule reports at
 most 100 findings per file.
 
+## k8s/proc-mount-unmasked
+
+- Severity: error
+- CWE: CWE-250
+- OWASP: A05:2021-Security Misconfiguration
+- Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
+
+Flags `procMount: Unmasked` inside `securityContext` on `containers`,
+`initContainers` or `ephemeralContainers` in Kubernetes workloads (`Pod`,
+`Deployment`, `DaemonSet`, `StatefulSet`, `Job`, `CronJob`, including items of a
+`List`). Disabling the default `/proc` mask exposes sensitive kernel and host
+procfs paths to processes in the container. Set `procMount: Default` or remove
+the field. Comments, annotations and `procMount: Default` stay clean.
+
 ## circleci/mutable-orb
 
 - Severity: warning

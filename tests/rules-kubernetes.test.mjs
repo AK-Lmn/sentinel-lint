@@ -895,8 +895,8 @@ spec:
   assert.deepEqual((await capabilityFindings(t, text)).map((f) => f.line), [7]);
 });
 
-test('the volume and capability rules read every kind with a pod template and typed lists', async (t) => {
-  const spec = '{volumes: [{hostPath: {path: /}}], containers: [{securityContext: {capabilities: {add: [ALL]}}}]}';
+test('the volume, capability and procMount rules read every kind with a pod template and typed lists', async (t) => {
+  const spec = '{volumes: [{hostPath: {path: /}}], containers: [{securityContext: {procMount: Unmasked, capabilities: {add: [ALL]}}}]}';
   for (const text of [
     `kind: ReplicaSet\nspec: {template: {spec: ${spec}}}\n`,
     `kind: ReplicationController\nspec: {template: {spec: ${spec}}}\n`,
@@ -905,5 +905,58 @@ test('the volume and capability rules read every kind with a pod template and ty
   ]) {
     assert.equal((await hostPathFindings(t, text)).length, 1, text);
     assert.equal((await capabilityFindings(t, text)).length, 1, text);
+    assert.equal(byRule(await scanTree(t, { 'k8s/a.yaml': text }), 'k8s/proc-mount-unmasked').length, 1, text);
   }
+});
+
+test('k8s/proc-mount-unmasked flags containers, initContainers and ephemeralContainers with Unmasked', async (t) => {
+  const text = `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  template:
+    spec:
+      initContainers:
+      - name: init
+        securityContext:
+          procMount: Unmasked
+      ephemeralContainers:
+      - name: debug
+        securityContext:
+          procMount: "unmasked"
+      containers:
+      - name: app
+        securityContext:
+          procMount: Unmasked
+`;
+  const result = await scanTree(t, { 'deploy/web.yaml': text });
+  const found = byRule(result, 'k8s/proc-mount-unmasked');
+  assert.equal(found.length, 3);
+  assert.deepEqual(found.map((f) => f.line), [11, 15, 19]);
+  assert.equal(found[0].severity, 'error');
+  assert.match(found[0].message, /procMount: Unmasked/);
+});
+
+test('k8s/proc-mount-unmasked keeps Default, comments, annotations and non-k8s files clean', async (t) => {
+  const text = `apiVersion: v1
+kind: Pod
+metadata:
+  name: safe
+  annotations:
+    note: "procMount: Unmasked"
+spec:
+  containers:
+  - name: app
+    # procMount: Unmasked
+    securityContext:
+      procMount: Default
+`;
+  const k8sResult = await scanTree(t, { 'k8s/safe.yaml': text });
+  assert.equal(byRule(k8sResult, 'k8s/proc-mount-unmasked').length, 0);
+
+  const nonK8s = await scanTree(t, {
+    'config/pod.yaml': 'kind: Pod\nspec:\n  containers:\n  - name: app\n    securityContext:\n      procMount: Unmasked\n',
+  });
+  assert.equal(byRule(nonK8s, 'k8s/proc-mount-unmasked').length, 0);
 });
