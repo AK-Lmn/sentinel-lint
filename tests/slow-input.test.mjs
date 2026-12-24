@@ -72,6 +72,7 @@ const INPUTS = {
   'placeholder words in a row': ['.env', `A=${fill('-not-a-')}\n`],
   'repeated character samples': ['.env', fill(`KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx `)],
   'open JSON lists': ['mcp.json', fill('[')],
+  'one map in many gitlab jobs': ['.gitlab-ci.yml', `.a: &a {${Array.from({ length: 40_000 }, (_, i) => `k${i}: 1`).join(', ')}}\n${Array.from({ length: 25_000 }, (_, i) => `j${i}: {<<: *a}`).join('\n')}\n`],
   'deeply nested gitlab images': [
     '.gitlab-ci.yml',
     Array.from({ length: 1400 }, (_, index) => `${' '.repeat(index)}image:\n`).join(''),

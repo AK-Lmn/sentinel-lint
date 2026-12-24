@@ -553,3 +553,55 @@ test('repo/tls-reject-unauthorized-false ignores types, prose in templates and l
   });
   assert.equal(byRule(result, 'repo/tls-reject-unauthorized-false').length, 0);
 });
+
+test('repo/python-subprocess-shell-true flags subprocess calls with shell=True', async (t) => {
+  const result = await scanTree(t, {
+    'app.py': [
+      'import subprocess',
+      'subprocess.run("echo hi", shell=True)',
+      'subprocess.Popen(["sh", "-c", cmd], shell=True)',
+      'subprocess.call(cmd, shell=True)',
+      'subprocess.check_call(cmd, shell=True)',
+      'subprocess.check_output(\n  cmd,\n  shell = True\n)',
+    ].join('\n') + '\n',
+  });
+  const findings = byRule(result, 'repo/python-subprocess-shell-true');
+  assert.equal(findings.length, 5);
+  assert.deepEqual(
+    findings.map((f) => f.line),
+    [2, 3, 4, 5, 6]
+  );
+});
+
+test('repo/python-subprocess-shell-true ignores comments, strings and near-misses', async (t) => {
+  const result = await scanTree(t, {
+    'clean.py': [
+      'import subprocess',
+      '# subprocess.run("echo hi", shell=True)',
+      'DOC = """subprocess.run("echo hi", shell=True)"""',
+      "MSG = 'Never pass shell=True to subprocess.run'",
+      'subprocess.run(["echo", "shell=True"])',
+      'subprocess.run(["echo", arg], shell=False)',
+      'subprocess.run(["echo", arg])',
+    ].join('\n') + '\n',
+  });
+  assert.equal(byRule(result, 'repo/python-subprocess-shell-true').length, 0);
+});
+
+test('repo/python-subprocess-shell-true looks at the arguments of the call itself, also in broken files', async (t) => {
+  const result = await scanTree(t, {
+    'nested.py': [
+      'subprocess.run(build(shell=True))',
+      'subprocess.run(build("(", a), shell=True)',
+      'subprocess.run(subprocess.run(cmd, shell=True).stdout)',
+      'subprocess.run(cmd, shell=True, input=subprocess.check_output(cmd, shell=True))',
+    ].join('\n') + '\n',
+  });
+  const found = byRule(result, 'repo/python-subprocess-shell-true');
+  assert.deepEqual(found.map((f) => [f.line, f.column]), [[2, 1], [3, 16], [4, 1], [4, 39]]);
+
+  const start = performance.now();
+  const open = await scanTree(t, { 'open.py': 'subprocess.run('.repeat(60000) });
+  assert.equal(byRule(open, 'repo/python-subprocess-shell-true').length, 0);
+  assert.ok(performance.now() - start < 5000);
+});

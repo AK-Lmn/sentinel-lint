@@ -21,6 +21,7 @@ const MAX_FINDINGS_PER_FILE = 100;
 // Every container can merge the same long chain of mappings.
 const MAX_MERGE_STEPS = 1_000_000;
 const BOOLEAN_TAGS = new Set(['!!bool', '!<tag:yaml.org,2002:bool>']);
+const INTEGER_TAGS = new Set(['!!int', '!<tag:yaml.org,2002:int>']);
 const STRING_TAGS = new Set(['!', '!!str', '!<tag:yaml.org,2002:str>']);
 const PRIVILEGED_FLAG_RE = /(?:^|[\s"',[])(--privileged)(?:=(?:true|t|1))?(?=$|[\s"',\]])/gi;
 
@@ -240,9 +241,9 @@ function isBoolean(value, words) {
 const isTrue = (value) => isBoolean(value, YAML_TRUE_WORDS);
 const isFalse = (value) => isBoolean(value, YAML_FALSE_WORDS);
 
-/** The number zero in any YAML spelling. */
+/** The number zero in any YAML spelling. As above, a quoted one needs a tag. */
 function isZero(value) {
-  return value !== null && value.style === 'plain' && !STRING_TAGS.has(value.tag) && /^[-+]?0(?:[0_]*(?:\.0+)?|[xob][0_]*0)$/.test(value.value);
+  return value !== null && (value.style === 'plain' ? !STRING_TAGS.has(value.tag) : INTEGER_TAGS.has(value.tag)) && /^[-+]?0(?:[0_]*(?:\.0+)?|[xob][0_]*0)$/.test(value.value);
 }
 
 /** Collects one finding for each place in the file, up to the limit. */
@@ -358,10 +359,10 @@ function follow(settings, object, path) {
 }
 
 /**
- * Calls `check` once for each pod spec of the given kinds, also in the items of
- * a List. `names` are the settings that it looks up.
+ * Calls `check` once for each pod spec, also in the items of a List or of a
+ * typed one such as PodList. `names` are the settings that it looks up.
  */
-function checkPodSpecs(ctx, supported, names, check) {
+function checkPodSpecs(ctx, names, check) {
   const { findings, add } = findingList(ctx);
   const settings = settingReader(new Set(['kind', 'items', ...names, ...[...POD_SPEC_PATHS.values()].flat()]));
   const kindsOf = (object) => settings.find(object, 'kind').map((entry) => scalarNode(entry.value)?.value);
@@ -372,11 +373,25 @@ function checkPodSpecs(ctx, supported, names, check) {
     const checked = new Set();
     const checkObject = (object, kinds) => {
       for (const kind of new Set(kinds)) {
-        if (!supported.includes(kind)) continue;
-        for (const spec of follow(settings, object, POD_SPEC_PATHS.get(kind))) {
+        const path = POD_SPEC_PATHS.get(kind);
+        if (path === undefined) continue;
+        for (const spec of follow(settings, object, path)) {
           if (checked.has(spec)) continue;
           checked.add(spec);
           check(spec, settings, addSetting, addAt);
+        }
+      }
+    };
+    // A List can hold typed lists, but those hold no lists.
+    const checkItems = (object, kinds, isOuter) => {
+      const listed = kinds.filter((kind) => kind?.endsWith('List')).map((kind) => kind.slice(0, -'List'.length));
+      if (listed.length === 0) return;
+      for (const list of follow(settings, object, ['items'])) {
+        if (list?.kind !== 'seq') continue;
+        for (const item of new Set(list.items.map(resolveNode))) {
+          const own = kindsOf(item);
+          checkObject(item, own.length > 0 ? own : listed);
+          if (isOuter && kinds.includes('List')) checkItems(item, own, false);
         }
       }
     };
@@ -387,11 +402,7 @@ function checkPodSpecs(ctx, supported, names, check) {
       const kinds = [...new Set(parts.flatMap(kindsOf))];
       for (const part of parts) {
         checkObject(part, kinds);
-        if (!kinds.includes('List')) continue;
-        for (const list of follow(settings, part, ['items'])) {
-          if (list?.kind !== 'seq') continue;
-          for (const item of new Set(list.items.map(resolveNode))) checkObject(item, kindsOf(item));
-        }
+        checkItems(part, kinds, true);
       }
       parts = [];
     };
@@ -407,7 +418,6 @@ function checkPodSpecs(ctx, supported, names, check) {
   return findings;
 }
 
-const WORKLOAD_KINDS = ['Pod', 'Deployment', 'DaemonSet', 'StatefulSet', 'Job', 'CronJob'];
 const CONTAINER_KEYS = ['containers', 'initContainers', 'ephemeralContainers'];
 
 /** The different security contexts of the containers in a pod spec. */
@@ -440,7 +450,7 @@ export const hostNetworkEnabledRule = defineRule({
   fix: 'Remove hostNetwork, hostPID and hostIPC or set them to false. Expose ports through a Service and keep node level access to workloads that need it.',
   appliesTo: KUBERNETES_GLOBS,
   check(ctx) {
-    return checkPodSpecs(ctx, [...POD_SPEC_PATHS.keys()], HOST_NAMESPACE_KEYS, (spec, settings, add) => {
+    return checkPodSpecs(ctx, HOST_NAMESPACE_KEYS, (spec, settings, add) => {
       for (const key of HOST_NAMESPACE_KEYS) {
         for (const setting of settings.find(spec, key)) {
           if (isTrue(scalarNode(setting.value))) add(setting, `This pod spec sets ${key}: true and shares that namespace with the node. Remove it or set it to false.`);
@@ -464,7 +474,7 @@ export const shareProcessNamespaceRule = defineRule({
   appliesTo: KUBERNETES_GLOBS,
   check(ctx) {
     const key = 'shareProcessNamespace';
-    return checkPodSpecs(ctx, [...POD_SPEC_PATHS.keys()], [key], (spec, settings, add) => {
+    return checkPodSpecs(ctx, [key], (spec, settings, add) => {
       for (const setting of settings.find(spec, key)) {
         if (isTrue(scalarNode(setting.value))) {
           add(setting, 'This pod spec sets shareProcessNamespace: true. Remove it or set it to false to isolate container processes.');
@@ -487,7 +497,7 @@ export const allowPrivilegeEscalationRule = defineRule({
   fix: 'Set allowPrivilegeEscalation: false in each container securityContext to prevent child processes from gaining additional privileges.',
   appliesTo: KUBERNETES_GLOBS,
   check(ctx) {
-    return checkPodSpecs(ctx, WORKLOAD_KINDS, [...CONTAINER_KEYS, 'securityContext', 'allowPrivilegeEscalation'], (spec, settings, add) => {
+    return checkPodSpecs(ctx, [...CONTAINER_KEYS, 'securityContext', 'allowPrivilegeEscalation'], (spec, settings, add) => {
       for (const context of containerContexts(settings, spec)) {
         for (const setting of settings.find(context, 'allowPrivilegeEscalation')) {
           if (isTrue(scalarNode(setting.value))) add(setting, 'This container sets allowPrivilegeEscalation: true. Set allowPrivilegeEscalation: false in its securityContext.');
@@ -508,7 +518,7 @@ export const runAsRootUserRule = defineRule({
   fix: 'Set runAsNonRoot: true and choose a nonzero runAsUser in the pod or container securityContext.',
   appliesTo: KUBERNETES_GLOBS,
   check(ctx) {
-    return checkPodSpecs(ctx, WORKLOAD_KINDS, [...CONTAINER_KEYS, 'securityContext', 'runAsUser', 'runAsNonRoot'], (spec, settings, add) => {
+    return checkPodSpecs(ctx, [...CONTAINER_KEYS, 'securityContext', 'runAsUser', 'runAsNonRoot'], (spec, settings, add) => {
       for (const context of new Set([...follow(settings, spec, ['securityContext']), ...containerContexts(settings, spec)])) {
         for (const [key, isUnsafe, value] of [['runAsUser', isZero, '0'], ['runAsNonRoot', isFalse, 'false']]) {
           for (const setting of settings.find(context, key)) {
@@ -543,7 +553,7 @@ export const hostPathVolumeRule = defineRule({
   fix: 'Use an emptyDir, configMap, secret or persistentVolumeClaim volume. If a node agent really needs a hostPath, mount the narrowest path with readOnly: true and ignore this finding with a reason.',
   appliesTo: KUBERNETES_GLOBS,
   check(ctx) {
-    return checkPodSpecs(ctx, WORKLOAD_KINDS, ['volumes', 'hostPath', 'path'], (spec, settings, add) => {
+    return checkPodSpecs(ctx, ['volumes', 'hostPath', 'path'], (spec, settings, add) => {
       for (const volumes of follow(settings, spec, ['volumes'])) {
         if (volumes?.kind !== 'seq') continue;
         for (const volume of new Set(volumes.items.map(resolveNode))) {
@@ -582,7 +592,7 @@ export const dangerousLinuxCapabilitiesRule = defineRule({
   check(ctx) {
     // Many containers can share one list through an alias. It is read once.
     const lists = new Set();
-    return checkPodSpecs(ctx, WORKLOAD_KINDS, [...CONTAINER_KEYS, 'securityContext', 'capabilities', 'add'], (spec, settings, _add, addAt) => {
+    return checkPodSpecs(ctx, [...CONTAINER_KEYS, 'securityContext', 'capabilities', 'add'], (spec, settings, _add, addAt) => {
       for (const context of containerContexts(settings, spec)) {
         for (const list of follow(settings, context, ['capabilities', 'add'])) {
           if (list?.kind !== 'seq' || lists.has(list)) continue;
@@ -614,7 +624,7 @@ export const procMountUnmaskedRule = defineRule({
   fix: 'Set procMount: Default or omit procMount so the container runtime preserves default /proc masking.',
   appliesTo: KUBERNETES_GLOBS,
   check(ctx) {
-    return checkPodSpecs(ctx, WORKLOAD_KINDS, [...CONTAINER_KEYS, 'securityContext', 'procMount'], (spec, settings, add) => {
+    return checkPodSpecs(ctx, [...CONTAINER_KEYS, 'securityContext', 'procMount'], (spec, settings, add) => {
       for (const context of containerContexts(settings, spec)) {
         for (const setting of settings.find(context, 'procMount')) {
           if (isUnmaskedProcMount(scalarNode(setting.value))) {
@@ -626,8 +636,57 @@ export const procMountUnmaskedRule = defineRule({
   },
 });
 
+export const seccompProfileUnconfinedRule = defineRule({
+  id: 'k8s/seccomp-profile-unconfined',
+  title: 'Kubernetes security context disables seccomp',
+  category: 'k8s',
+  severity: 'error',
+  cwe: 'CWE-250',
+  owasp: ['A05:2021-Security Misconfiguration'],
+  docsUrl: `${DOCS}k8sseccomp-profile-unconfined`,
+  rationale: 'An Unconfined seccomp profile disables system call filtering and exposes the workload to a wider range of kernel interfaces.',
+  fix: 'Set seccompProfile.type to RuntimeDefault or use Localhost with an approved profile.',
+  appliesTo: KUBERNETES_GLOBS,
+  check(ctx) {
+    const keys = [...CONTAINER_KEYS, 'securityContext', 'seccompProfile', 'type'];
+    return checkPodSpecs(ctx, keys, (spec, settings, add) => {
+      const contexts = new Set([...follow(settings, spec, ['securityContext']), ...containerContexts(settings, spec)]);
+      for (const context of contexts) {
+        for (const profile of follow(settings, context, ['seccompProfile'])) {
+          for (const setting of settings.find(profile, 'type')) {
+            if (scalarNode(setting.value)?.value === 'Unconfined') {
+              add(setting, 'This security context disables seccomp filtering. Set seccompProfile.type to RuntimeDefault or Localhost with an approved profile.');
+            }
+          }
+        }
+      }
+    });
+  },
+});
+
+export const automountServiceAccountTokenRule = defineRule({
+  id: 'k8s/automount-service-account-token',
+  title: 'Kubernetes pod mounts a service account token',
+  category: 'k8s',
+  severity: 'warning',
+  cwe: 'CWE-250',
+  owasp: ['A05:2021-Security Misconfiguration'],
+  docsUrl: `${DOCS}k8sautomount-service-account-token`,
+  rationale:
+    'A mounted service account token lets every container of the pod call the Kubernetes API with the rights of that account. A compromised workload that never needed the API can read the token from disk and use it against the cluster.',
+  fix: 'Set automountServiceAccountToken: false in the pod spec. If the workload really calls the Kubernetes API, give it its own service account with narrow roles and ignore this finding with a reason.',
+  appliesTo: KUBERNETES_GLOBS,
+  check(ctx) {
+    return checkPodSpecs(ctx, ['automountServiceAccountToken'], (spec, settings, add) => {
+      for (const setting of settings.find(spec, 'automountServiceAccountToken')) {
+        if (isTrue(scalarNode(setting.value))) add(setting, 'This pod spec sets automountServiceAccountToken: true and mounts a Kubernetes API token into its containers. Set it to false unless the workload calls the API.');
+      }
+    });
+  },
+});
+
 export const kubernetesRules = Object.freeze([
   privilegedContainerRule, hostNetworkEnabledRule, allowPrivilegeEscalationRule, runAsRootUserRule,
   hostPathVolumeRule, dangerousLinuxCapabilitiesRule, procMountUnmaskedRule,
-  shareProcessNamespaceRule,
+  shareProcessNamespaceRule, automountServiceAccountTokenRule, seccompProfileUnconfinedRule,
 ]);

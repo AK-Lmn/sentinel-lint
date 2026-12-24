@@ -49,11 +49,20 @@ function imageProblem(reference) {
 /**
  * Entries of a mapping with the given key name. Aliases and `<<` merge keys
  * are followed: a direct key wins, and earlier maps in a merge list win.
+ * `known` keeps the answer for each map, because many jobs can share one.
  */
-function entriesNamed(node, name, seen = new Set()) {
+function entriesNamed(node, name, known) {
   const map = resolveNode(node);
-  if (map === null || map.kind !== 'map' || seen.has(map)) return [];
-  seen.add(map);
+  if (map === null || map.kind !== 'map') return [];
+  if (!known.has(map)) {
+    // A map that merges itself finds nothing there.
+    known.set(map, []);
+    known.set(map, findEntries(map, name, known));
+  }
+  return known.get(map);
+}
+
+function findEntries(map, name, known) {
   const direct = [];
   const merges = [];
   for (const entry of map.entries) {
@@ -67,7 +76,7 @@ function entriesNamed(node, name, seen = new Set()) {
     if (value === null) continue;
     const sources = value.kind === 'seq' ? value.items : [value];
     for (const source of sources) {
-      const found = entriesNamed(source, name, seen);
+      const found = entriesNamed(source, name, known);
       if (found.length > 0) return found;
     }
   }
@@ -75,13 +84,13 @@ function entriesNamed(node, name, seen = new Set()) {
 }
 
 /** A finding for an `image:` entry (a reference or a mapping with `name`), or null. */
-function imageEntryFinding(entry) {
+function imageEntryFinding(entry, knownNames) {
   const value = resolveNode(entry.value);
   if (value === null) return null;
   let target = value;
   let offset = entry.key.start;
   if (value.kind === 'map') {
-    const [name] = entriesNamed(value, 'name');
+    const [name] = entriesNamed(value, 'name', knownNames);
     if (name === undefined) return null;
     target = resolveNode(name.value);
     if (target === null) return null;
@@ -116,6 +125,7 @@ export const mutableImageTagRule = defineRule({
     const yaml = readYamlFile(ctx);
     const findings = [];
     const seenOffsets = new Set();
+    const [knownImages, knownNames] = [new Map(), new Map()];
     for (const document of yaml.documents) {
       const root = resolveNode(document);
       if (root === null || root.kind !== 'map') continue;
@@ -124,11 +134,11 @@ export const mutableImageTagRule = defineRule({
         if (key === null) continue;
         let images;
         if (key.value === 'image') images = [entry];
-        else if (key.value === 'default') images = entriesNamed(entry.value, 'image');
+        else if (key.value === 'default') images = entriesNamed(entry.value, 'image', knownImages);
         else if (NON_JOB_TOP_LEVEL.has(key.value)) continue;
-        else images = entriesNamed(entry.value, 'image');
+        else images = entriesNamed(entry.value, 'image', knownImages);
         for (const imageEntry of images) {
-          const finding = imageEntryFinding(imageEntry);
+          const finding = imageEntryFinding(imageEntry, knownNames);
           if (finding === null || seenOffsets.has(finding.offset)) continue;
           seenOffsets.add(finding.offset);
           if (findings.length >= MAX_FINDINGS_PER_FILE) {
