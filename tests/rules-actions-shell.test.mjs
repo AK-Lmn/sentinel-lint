@@ -164,3 +164,38 @@ test('actions/expression-dataflow reads a test over several lines as one test', 
     'if a; then [[ b && "$T" ]]; else [[ c && "$T" ]]; fi',
   ]);
 });
+
+test('actions/expression-dataflow follows the right side of a test through parentheses and bars', async (t) => {
+  await reports(t, [
+    '[[ secret =~ ^(x|$T)$ ]]',
+    '[[ a =~ ($T) ]]',
+    '[[ a =~ x|$T ]]',
+    '[[ a =~ (x)(y)$T && b ]]',
+    '[[ a == @(x|$T) ]]',
+    '[[ a != !(x|y|$T) ]]',
+    '[[ ( a == @(x|$T) ) || b ]]',
+  ]);
+  await accepts(t, [
+    '[[ a =~ ^(x|y)$ && $T == b ]]',
+    '[[ a == @(x|y) || -n $T ]]',
+    '[[ a =~ ^("$T"|x)$ ]]',
+    '[[ $T =~ ^(x|y)$ ]]',
+  ]);
+});
+
+test('actions/expression-dataflow reports arithmetic and prompt expansion of attacker text', async (t) => {
+  await reports(t, [
+    '[[ $[ $T ] == 1 ]]',
+    '[[ "$[ $T ]" == 1 ]]',
+    '[[ $[$T] == 1 ]]',
+    '[[ $[ 1 + $T ] == 1 ]]',
+    '[[ ${T@P} == x ]]',
+    '[[ -n ${T@P} ]]',
+    '[[ "${T@P}" == x ]]',
+    'echo "${T@P}"',
+    'x="${T@P}"',
+    'echo "${T[0]@P}"',
+    '[[ -R $T ]]',
+  ]);
+  await accepts(t, ['[[ $[ 1 ] == 1 && $T == a ]]', '[[ "${T#@P}" == x ]]', 'echo "${T@Q}"', '[[ $T == *[0-9] ]]']);
+});

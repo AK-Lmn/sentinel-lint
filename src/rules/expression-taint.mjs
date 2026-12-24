@@ -155,6 +155,7 @@ function captureBracedVariable(text, dollarIndex, budget = null) {
     cursor += 1;
   }
   const name = text.slice(nameStart, cursor);
+  const nameEnd = cursor;
   const operator = /^:?\+/.exec(text.slice(cursor, cursor + 2));
   const alternativeStart = operator === null ? null : cursor + operator[0].length;
   let depth = 1;
@@ -187,7 +188,13 @@ function captureBracedVariable(text, dollarIndex, budget = null) {
     if (char === '}') {
       depth -= 1;
       if (depth === 0) {
-        return { name, endIndex: cursor + 1, alternativeStart };
+        return {
+          name,
+          endIndex: cursor + 1,
+          alternativeStart,
+          // ${NAME@P} expands the value like a prompt, which runs its $(command).
+          prompt: /[@[]/.test(text[nameEnd]) && text.startsWith('@P', cursor - 2),
+        };
       }
     }
     cursor += 1;
@@ -414,6 +421,7 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
             end: baseOffset + capture.endIndex,
             quoted: quote === '"' ? 'double' : 'unquoted',
             braced: true,
+            prompt: capture.prompt,
           });
           index = capture.endIndex;
           continue;
@@ -823,25 +831,39 @@ function markTestRegions(tokens) {
 }
 
 /**
- * Operand roles inside one `[[ ... ]]` command, by word index. The word after
- * a binary operator is the right side, where an unquoted expansion becomes a
- * pattern, a regex or an arithmetic operand. The word after unary `-v` is read
- * as a variable name, and array subscripts in it are evaluated even quoted.
+ * Operand roles inside one `[[ ... ]]` command, by word index. Everything from
+ * a binary operator to the next `&&`, `||` or the end is the right side, also
+ * after the parentheses and bars of a regex, and an unquoted expansion there
+ * becomes a pattern, a regex or an arithmetic operand. The word after unary
+ * `-v` or `-R` is read as a variable name, and array subscripts in it are
+ * evaluated even quoted. `$[ ... ]` is arithmetic wherever it stands.
  */
 function testCommandRoles(words) {
   const roles = new Map();
+  let side = null;
+  let inArithmetic = false;
   for (let index = 0; index < words.length; index += 1) {
-    const text = staticWordText(words[index]);
-    if (text === null) continue;
-    if (TEST_ARITHMETIC_OPERATORS.has(text)) {
-      if (index > 0 && !roles.has(index - 1)) roles.set(index - 1, 'arith-operand');
-      if (index + 1 < words.length && !roles.has(index + 1)) roles.set(index + 1, 'arith-operand');
+    const word = words[index];
+    if (word.testOperator === '&&' || word.testOperator === '||') {
+      side = null;
       continue;
     }
-    if (TEST_BINARY_OPERATORS.has(text) || text === '-v') {
-      if (index + 1 < words.length && !roles.has(index + 1)) {
-        roles.set(index + 1, text === '-v' ? 'v-operand' : 'rhs');
-      }
+    const literal = renderedWord(word);
+    const opened = literal.lastIndexOf('$[');
+    if (inArithmetic || opened !== -1) roles.set(index, 'arith-operand');
+    if (opened !== -1) inArithmetic = !literal.includes(']', opened);
+    else if (literal.includes(']')) inArithmetic = false;
+
+    const text = staticWordText(word);
+    if (text !== null && TEST_ARITHMETIC_OPERATORS.has(text)) {
+      if (index > 0) roles.set(index - 1, 'arith-operand');
+      side = 'arith-operand';
+    } else if (text === '-v' || text === '-R') {
+      if (index + 1 < words.length) roles.set(index + 1, 'v-operand');
+    } else if (text !== null && side === null && TEST_BINARY_OPERATORS.has(text)) {
+      side = 'rhs';
+    } else if (side !== null && !roles.has(index)) {
+      roles.set(index, side);
     }
   }
   return roles;
@@ -1752,6 +1774,10 @@ function analyzeTokens(tokens, state, events, context) {
       for (const part of word.parts) {
         if (part.kind !== 'var') continue;
         const provenance = preCommandState.get(part.name);
+        if (provenance !== undefined && part.prompt === true) {
+          addEvent(events, part, provenance, 'prompt-expansion');
+          continue;
+        }
         if (provenance === undefined || assignmentContext) continue;
         if (testRoles !== null) {
           const role = testRoles.get(wordIndex);

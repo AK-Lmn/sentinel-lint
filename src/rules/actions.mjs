@@ -242,6 +242,8 @@ const expressionDataflow = defineRule({
           message = `Tainted step env variable "${sourceEnv}" is used as a shell redirection target, so attacker-controlled text can choose or alter an output path. Validate the path or replace it with a fixed location.`;
         } else if (first.kind === 'test-expansion') {
           message = `Tainted step env variable "${sourceEnv}" is expanded in a shell test construct where attacker controlled text becomes a pattern, a regular expression, an arithmetic operand or a variable name. Validate the format or compare against fixed literals instead.`;
+        } else if (first.kind === 'prompt-expansion') {
+          message = `Tainted step env variable "${sourceEnv}" is expanded with @P, which runs the commands in the value even inside quotes. Use "$${sourceEnv}" as data instead.`;
         } else if (first.kind === 'dangerous-consumer' || first.kind === 'shell-fed-heredoc') {
           message = `Tainted step env variable "${sourceEnv}" is passed to eval, source or a shell -c command. Quoting does not make that safe because the consumer interprets the value as code.`;
         } else {
