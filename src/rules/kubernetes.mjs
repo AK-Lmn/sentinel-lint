@@ -159,10 +159,12 @@ function maskHelmActions(text) {
 /**
  * Looks up settings by name. The own entry of a mapping replaces those that
  * come in through `<<` merge keys. What is known about a mapping is kept, so a
- * large one is read once. `steps` counts the work, `limited` says that it ended.
+ * large one is read once, and so is a merged one that many others share.
+ * `steps` counts the work, `limited` says that it ended.
  */
 function settingReader(names) {
   const index = new Map();
+  const shared = new Map();
   const reader = { steps: 0, limited: false, find };
 
   function fieldsOf(map) {
@@ -180,28 +182,49 @@ function settingReader(names) {
     return fields;
   }
 
-  function find(node, name) {
+  function step() {
+    if (reader.steps > MAX_MERGE_STEPS) reader.limited = true;
+    else reader.steps += 1;
+    return !reader.limited;
+  }
+
+  /** The entries of a name in all mappings that merge keys bring in. */
+  function findMerged(sources, name) {
     const found = [];
     const visited = new Set();
-    const queue = [node];
+    const queue = [...sources];
     for (let next = 0; next < queue.length; next += 1) {
-      if (reader.steps > MAX_MERGE_STEPS) {
-        reader.limited = true;
-        return found;
-      }
-      reader.steps += 1;
-      const map = resolveNode(queue[next]);
+      if (!step()) return found;
+      const map = queue[next];
       if (map === null || visited.has(map)) continue;
       visited.add(map);
-      if (map.kind === 'seq' && next > 0) for (const item of map.items) queue.push(item);
+      if (map.kind === 'seq') for (const item of map.items) queue.push(resolveNode(item));
       if (map.kind !== 'map') continue;
       const fields = fieldsOf(map);
       for (const entry of fields.get(name) ?? []) found.push(entry);
-      if (next === 0 && found.length > 0) break;
-      for (const entry of fields.get('<<') ?? []) queue.push(entry.value);
+      for (const entry of fields.get('<<') ?? []) queue.push(resolveNode(entry.value));
     }
     reader.steps += found.length;
     return found;
+  }
+
+  /** The same list for the same source, so that a caller can know it again. */
+  function find(node, name) {
+    if (!step()) return [];
+    const map = resolveNode(node);
+    if (map?.kind !== 'map') return [];
+    const fields = fieldsOf(map);
+    const own = fields.get(name);
+    if (own !== undefined) {
+      reader.steps += own.length;
+      return own;
+    }
+    const sources = (fields.get('<<') ?? []).map((entry) => resolveNode(entry.value));
+    if (sources.length !== 1) return findMerged(sources, name);
+    let known = shared.get(sources[0]);
+    if (known === undefined) shared.set(sources[0], known = new Map());
+    if (!known.has(name)) known.set(name, findMerged(sources, name));
+    return known.get(name);
   }
   return reader;
 }
@@ -361,8 +384,9 @@ function follow(settings, object, path) {
 /**
  * Calls `check` once for each pod spec, also in the items of a List or of a
  * typed one such as PodList. `names` are the settings that it looks up.
+ * `checkTemplate` gets the mapping around the spec, which has the metadata.
  */
-function checkPodSpecs(ctx, names, check) {
+function checkPodSpecs(ctx, names, check, checkTemplate) {
   const { findings, add } = findingList(ctx);
   const settings = settingReader(new Set(['kind', 'items', ...names, ...[...POD_SPEC_PATHS.values()].flat()]));
   const kindsOf = (object) => settings.find(object, 'kind').map((entry) => scalarNode(entry.value)?.value);
@@ -371,15 +395,20 @@ function checkPodSpecs(ctx, names, check) {
     const addAt = (node, message) => add(yaml, scalarNode(node).start, message);
     const addSetting = (setting, message) => addAt(setting.key, message);
     const checked = new Set();
+    const checkedTemplates = new Set();
     const checkObject = (object, kinds) => {
       for (const kind of new Set(kinds)) {
         const path = POD_SPEC_PATHS.get(kind);
         if (path === undefined) continue;
         for (const template of follow(settings, object, path.slice(0, -1))) {
+          if (checkTemplate !== undefined && !checkedTemplates.has(template)) {
+            checkedTemplates.add(template);
+            checkTemplate(template, settings, addSetting);
+          }
           for (const spec of follow(settings, template, [path[path.length - 1]])) {
             if (checked.has(spec)) continue;
             checked.add(spec);
-            check(spec, settings, addSetting, addAt, template);
+            check(spec, settings, addSetting, addAt);
           }
         }
       }
@@ -669,30 +698,61 @@ export const seccompProfileUnconfinedRule = defineRule({
 const APPARMOR_ANNOTATION_PREFIX = 'container.apparmor.security.beta.kubernetes.io/';
 
 /**
- * The AppArmor entries of pod annotations. The name of the container is part of
- * the key, so they cannot be looked up by name. As with other settings, an own
- * entry replaces one that comes in through a `<<` merge key.
+ * Reports the unconfined AppArmor entries of pod annotations. The name of the
+ * container is part of the key, so they cannot be looked up by name. As with
+ * other settings, an own entry replaces one that comes in through a `<<` merge
+ * key. Each mapping is read once, and each set of annotations is checked once.
  */
-function apparmorAnnotations(node, index) {
-  const found = new Map();
-  const maps = new Set([node]);
-  for (const map of maps) {
-    if (map?.kind === 'seq' && map !== node) for (const item of map.items) maps.add(resolveNode(item));
-    if (map?.kind !== 'map') continue;
+function apparmorAnnotationCheck() {
+  const index = new Map();
+  const checked = new Set();
+
+  function read(map) {
     let known = index.get(map);
     if (known === undefined) {
-      known = { entries: [], merges: [] };
+      known = { names: new Set(), unconfined: [], merges: [] };
       for (const entry of map.entries) {
         const key = scalarNode(entry.key)?.value;
         if (key === '<<') known.merges.push(resolveNode(entry.value));
-        else if (key?.startsWith(APPARMOR_ANNOTATION_PREFIX)) known.entries.push([key, entry]);
+        if (!key?.startsWith(APPARMOR_ANNOTATION_PREFIX)) continue;
+        known.names.add(key);
+        if (scalarNode(entry.value)?.value === 'unconfined') known.unconfined.push([key, entry]);
       }
       index.set(map, known);
     }
-    for (const [key, entry] of known.entries) if (!found.has(key)) found.set(key, entry);
-    for (const merged of known.merges) maps.add(merged);
+    return known;
   }
-  return found.values();
+
+  return (annotations, report) => {
+    let start = annotations;
+    // Annotations that only merge one other mapping say the same as that one.
+    while (start?.kind === 'map' && !checked.has(start)) {
+      checked.add(start);
+      const { names, merges } = read(start);
+      if (names.size > 0 || merges.length !== 1 || merges[0]?.kind !== 'map') break;
+      if (checked.has(merges[0])) return;
+      start = merges[0];
+    }
+    if (start?.kind !== 'map') return;
+
+    const maps = new Set([start]);
+    for (const map of maps) {
+      if (map?.kind === 'seq') for (const item of map.items) maps.add(resolveNode(item));
+      if (map?.kind === 'map') for (const merged of read(map).merges) maps.add(merged);
+    }
+    const sources = [...maps].filter((map) => map?.kind === 'map').map(read);
+    if (sources.every((source) => source.unconfined.length === 0)) return;
+    const names = new Set();
+    for (const source of sources) {
+      // An entry that was reported once needs no second look.
+      source.unconfined = source.unconfined.filter(([key, entry]) => {
+        if (names.has(key)) return true;
+        report(entry);
+        return false;
+      });
+      for (const key of source.names) names.add(key);
+    }
+  };
 }
 
 export const apparmorProfileUnconfinedRule = defineRule({
@@ -707,9 +767,10 @@ export const apparmorProfileUnconfinedRule = defineRule({
   fix: 'Set appArmorProfile.type to RuntimeDefault or Localhost with an approved profile, and remove any unconfined AppArmor pod annotations.',
   appliesTo: KUBERNETES_GLOBS,
   check(ctx) {
-    const index = new Map();
+    const lists = new Set();
+    const checkAnnotations = apparmorAnnotationCheck();
     const keys = [...CONTAINER_KEYS, 'securityContext', 'appArmorProfile', 'type', 'metadata', 'annotations'];
-    return checkPodSpecs(ctx, keys, (spec, settings, add, _addAt, template) => {
+    return checkPodSpecs(ctx, keys, (spec, settings, add) => {
       const contexts = new Set([...follow(settings, spec, ['securityContext']), ...containerContexts(settings, spec)]);
       for (const context of contexts) {
         for (const profile of follow(settings, context, ['appArmorProfile'])) {
@@ -720,12 +781,13 @@ export const apparmorProfileUnconfinedRule = defineRule({
           }
         }
       }
-      for (const annotations of follow(settings, template, ['metadata', 'annotations'])) {
-        for (const setting of apparmorAnnotations(annotations, index)) {
-          if (scalarNode(setting.value)?.value === 'unconfined') {
-            add(setting, 'This pod annotation disables AppArmor confinement. Use runtime/default or securityContext.appArmorProfile.type: RuntimeDefault.');
-          }
-        }
+    }, (template, settings, add) => {
+      const report = (setting) => add(setting, 'This pod annotation disables AppArmor confinement. Use runtime/default or securityContext.appArmorProfile.type: RuntimeDefault.');
+      for (const metadata of follow(settings, template, ['metadata'])) {
+        const list = settings.find(metadata, 'annotations');
+        if (lists.has(list)) continue;
+        lists.add(list);
+        for (const entry of list) checkAnnotations(resolveNode(entry.value), report);
       }
     });
   },

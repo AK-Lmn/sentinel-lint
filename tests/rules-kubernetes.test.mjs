@@ -1252,6 +1252,29 @@ spec:
   assert.deepEqual(await apparmorFindings(t, text), []);
 });
 
+test('k8s/apparmor-profile-unconfined reads the annotations of every pod that shares a spec', async (t) => {
+  const pod = (name, value) => `  - {kind: Pod, metadata: {annotations: {container.apparmor.security.beta.kubernetes.io/${name}: ${value}}}, spec: *spec}`;
+  const text = ['x-spec: &spec {containers: []}', 'kind: List', 'items:', pod('a', 'runtime/default'), pod('b', 'unconfined'), pod('c', 'unconfined'), ''].join('\n');
+  assert.deepEqual((await apparmorFindings(t, text)).map((f) => f.line), [5, 6]);
+});
+
+test('k8s/apparmor-profile-unconfined reads settings from many shared mappings once', async (t) => {
+  // Every pod merges the same 800 mappings, and each of them has annotations of its own.
+  const name = 'container.apparmor.security.beta.kubernetes.io';
+  const base = Array.from({ length: 800 }, (_, i) => `  - &m${i} {annotations: {<<: *all, note: "${i}"}}`);
+  const pods = Array.from({ length: 1000 }, (_, i) => `  - {kind: Pod, metadata: {<<: *merged, name: p${i}}, spec: {containers: []}}`);
+  const text = [
+    'x-all: &all', ...Array.from({ length: 1000 }, (_, i) => `  ${name}/c${i}: ${i === 999 ? 'unconfined' : 'runtime/default'}`),
+    'x-base:', ...base, `x-merged: &merged {<<: [${base.map((_, i) => `*m${i}`).join(', ')}]}`,
+    'kind: List', 'items:', ...pods,
+    '  - {kind: Pod, spec: {securityContext: {appArmorProfile: {type: Unconfined}}}}', '',
+  ].join('\n');
+  const { findings, diagnostics } = await scanTree(t, { 'k8s/app.yaml': text });
+  const lines = findings.filter((f) => f.ruleId === 'k8s/apparmor-profile-unconfined').map((f) => f.line);
+  assert.deepEqual(lines, [1001, text.split('\n').length - 1]);
+  assert.deepEqual(diagnostics.filter((d) => d.code === 'yaml-work-limit'), []);
+});
+
 test('k8s/apparmor-profile-unconfined reads many annotations in many pods to the end', async (t) => {
   const names = Array.from({ length: 3000 }, (_, i) => `container.apparmor.security.beta.kubernetes.io/c${i}`);
   const base = `x-base: &base\n${names.map((name) => `  ${name}: runtime/default\n`).join('')}kind: List\nitems:\n`;
