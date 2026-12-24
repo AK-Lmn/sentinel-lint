@@ -387,3 +387,55 @@ test('repo/missing-security-policy still warns for a README without disclosure c
   const result = await scanTree(t, { 'README.md': '# demo\n\nA nice project.\n', 'package.json': '{}\n' });
   assert.equal(byRule(result, 'repo/missing-security-policy').length, 1);
 });
+
+const HEX = '9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c';
+const ACCESS_KEY = ['AKIA', 'Z7Q2M4N6P3R5T2WX'].join('');
+
+test('repo/committed-dotenv reports a real looking value beside a placeholder word or a local host', async (t) => {
+  for (const value of [
+    `http://localhost:3000/mcp?api_key=${HEX}`,
+    'http://localhost:3000/mcp?password=hunter',
+    `"http://127.0.0.1/#access_token=${HEX}"`,
+    `http://localhost:3000/hooks/${HEX}`,
+    `https://${HEX}@localhost/x`,
+    `https://${TOKEN}@localhost/x`,
+    `http://localhost:3000/${TOKEN}`,
+    'postgres://app@localhost/db?password=syntheticSecret',
+    'Winter2024!@localhost',
+    'hunter@localhost',
+    `your-${HEX}`,
+    `change-me-${HEX}`,
+    `${HEX}-placeholder`,
+    `replace-with-${HEX.slice(0, 32)}`,
+    'your-3f2b8c1d-9e4a-4b7c-8d6f-1a2b3c4d5e6f',
+    'your-9f8e7d6c5b4a',
+    `your-key-${ACCESS_KEY}`,
+    `[your-${HEX}]`,
+    `[your ${TOKEN}]`,
+    'your-xoxb-123456789012-123456789012-aB3dE5gH7jK9',
+    'x7F2k9dLm4pQ_8wRtZ1yU5vBn-placeholder',
+    'your_db=postgres://admin:hunter@db.prod.example/x',
+    'change-meXyzzy',
+  ]) {
+    const result = await scanTree(t, { '.env': `API_SECRET=${value}\n` });
+    assert.equal(byRule(result, 'repo/committed-dotenv').length, 1, value);
+  }
+});
+
+test('repo/committed-dotenv accepts placeholders with short numbers and plain local addresses', async (t) => {
+  const result = await scanTree(t, {
+    '.env': [
+      'A=your-gpt4o-mini-key',
+      'B=replace-with-32-byte-key',
+      'C=your_project_id_2024',
+      'D=change-me',
+      'E=change_me_in_production',
+      'F=http://localhost:4200/api/v1/master',
+      'G=redis://localhost:6379/0',
+      'H=127.0.0.1',
+      'I=http://host.docker.internal:8080/',
+      'J=postgresql://postgres@127.0.0.1:5432/app',
+    ].join('\n') + '\n',
+  });
+  assert.equal(byRule(result, 'repo/committed-dotenv').length, 0);
+});

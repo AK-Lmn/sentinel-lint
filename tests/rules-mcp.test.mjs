@@ -342,3 +342,24 @@ test('mcp/plaintext-secret still flags random looking values ending in placehold
   const result = await scanTree(t, manifest(envServer('API_TOKEN', 'x7F2k9dLm4pQ8wRtZ1yU5vBn3placeholder')));
   assert.equal(byRule(result, 'mcp/plaintext-secret').length, 1);
 });
+
+test('mcp/plaintext-secret looks for a token before it accepts a placeholder', async (t) => {
+  const accessKey = ['AKIA', 'Z7Q2M4N6P3R5T2WX'].join('');
+  for (const value of [
+    `http://localhost:3000/mcp?token=${TOKEN}`,
+    `https://${TOKEN}@localhost/x`,
+    `[your ${TOKEN}]`,
+    `your-key-${accessKey}`,
+    'your-xoxb-123456789012-123456789012-aB3dE5gH7jK9',
+    'change-me-9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c',
+    '9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c-placeholder',
+    '[your-x7F2k9dLm4pQ8wRtZ1yU5vBn3]',
+    'postgres://app@localhost/db?password=syntheticSecret',
+    'Winter2024!@localhost',
+  ]) {
+    const result = await scanTree(t, manifest(envServer('API_TOKEN', value)));
+    assert.equal(byRule(result, 'mcp/plaintext-secret').length, 1, value);
+  }
+  const header = await scanTree(t, manifest(`"url": "https://a.example/mcp", "headers": {"Authorization": "your-key-${accessKey}"}`));
+  assert.equal(byRule(header, 'mcp/plaintext-secret').length, 1);
+});

@@ -780,8 +780,11 @@ Flags dotenv files containing non-empty, non-placeholder values that may
 expose sensitive configuration. Non-placeholder values are not necessarily
 credentials, so the rule reports a warning.
 
-Example and sample files are also scanned. Empty values, obvious placeholders
-and standalone environment variable references are ignored. Only the first
+Example and sample files are also scanned. Empty values, `true` and `false`,
+obvious placeholders, local addresses such as `http://localhost:8080/api` and
+standalone environment variable references are ignored. A placeholder word or a
+local host next to the shape of a token, a random looking value, a password or
+a query string is not. Only the first
 non-placeholder assignment per file is reported, without exposing its value.
 
 ```dotenv
