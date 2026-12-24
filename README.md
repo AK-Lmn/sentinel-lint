@@ -70,7 +70,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: draarivpatel-ui/sentinel-lint@v0.7.0
+      - uses: draarivpatel-ui/sentinel-lint@v0.8.0
         with:
           fail-on: high
 ```
