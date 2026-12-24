@@ -1,6 +1,10 @@
 import { defineRule } from '../rule-api.mjs';
+import { reportFindingLimit } from './helpers.mjs';
 
 const DOCS = 'docs/rules.md#';
+
+const MAX_FINDINGS_PER_FILE = 100;
+const ACCESS_BLOCK = 'aws_s3_bucket_public_access_block';
 
 const PUBLIC_ACL_VALUES = [
   'public-read',
@@ -8,85 +12,54 @@ const PUBLIC_ACL_VALUES = [
   'website',
 ];
 
-function isCommentLine(line) {
-  const trimmed = line.trim();
-  return trimmed.startsWith('#') || trimmed.startsWith('//');
-}
+// The parts of a line that matter here, read from left to right. Strings and
+// comments come as one piece, so nothing inside them counts as code.
+const TOKEN_RE = new RegExp([
+  /resource\s+"(?<resource>[^"]*)"\s+"[^"]*"\s*\{/,
+  /(?<![\w.-])(?<name>acl|block_public_acls)\s*=(?!=)\s*(?:"(?<text>[^"]*)"|(?<word>\w+))/,
+  /"(?:\\.|[^"\\])*"?/,
+  /<<-?(?<heredoc>\w+)/,
+  /(?<comment>\/\*)/,
+  /(?:#|\/\/).*/,
+  /(?<brace>[{}])/,
+].map((part) => part.source).join('|'), 'g');
 
-function braceChange(line) {
-  let change = 0;
-  let quote = null;
-  let escaped = false;
+/** The assignments of both settings, each with the resource block around it. */
+function readAssignments(lines) {
+  const found = [];
+  const blocks = [];
+  let heredoc = null;
+  let inComment = false;
 
-  for (const char of line) {
-    if (escaped) {
-      escaped = false;
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (heredoc !== null) {
+      if (line.trim() === heredoc) heredoc = null;
       continue;
     }
 
-    if (char === '\\' && quote !== null) {
-      escaped = true;
-      continue;
-    }
-
-    if (quote !== null) {
-      if (char === quote) quote = null;
-      continue;
-    }
-
-    if (char === '"' || char === "'") {
-      quote = char;
-    } else if (char === '{') {
-      change += 1;
-    } else if (char === '}') {
-      change -= 1;
+    TOKEN_RE.lastIndex = 0;
+    for (;;) {
+      if (inComment) {
+        const end = line.indexOf('*/', TOKEN_RE.lastIndex);
+        if (end === -1) break;
+        inComment = false;
+        TOKEN_RE.lastIndex = end + 2;
+      }
+      const match = TOKEN_RE.exec(line);
+      if (match === null) break;
+      const { resource, name, text, word, brace, comment } = match.groups;
+      if (resource !== undefined) blocks.push(resource);
+      else if (brace === '{') blocks.push(null);
+      else if (brace === '}') blocks.pop();
+      else if (comment !== undefined) inComment = true;
+      else if (match.groups.heredoc !== undefined) heredoc = match.groups.heredoc;
+      else if (name !== undefined) {
+        found.push({ name, text, word, resource: blocks.at(-1), line: index + 1, column: match.index + 1 });
+      }
     }
   }
-
-  return change;
-}
-
-function findPublicAcl(line) {
-  const assignment = line.indexOf('acl');
-
-  if (assignment === -1) return null;
-
-  const equals = line.indexOf('=', assignment + 3);
-
-  if (equals === -1) return null;
-
-  const value = line.slice(equals + 1).trim();
-  const quote = value[0];
-
-  if (quote !== '"' && quote !== "'") return null;
-
-  const closingQuote = value.indexOf(quote, 1);
-
-  if (closingQuote === -1) return null;
-
-  const acl = value.slice(1, closingQuote);
-
-  if (!PUBLIC_ACL_VALUES.includes(acl)) return null;
-
-  return {
-    value: acl,
-    column: equals + 2 + line.slice(equals + 1).indexOf(quote),
-  };
-}
-
-function hasDisabledPublicAclBlock(line) {
-  const assignment = line.indexOf('block_public_acls');
-
-  if (assignment === -1) return false;
-
-  const equals = line.indexOf(
-    '=',
-    assignment + 'block_public_acls'.length
-  );
-
-  if (equals === -1) return false;
-
-  return line.slice(equals + 1).trim().startsWith('false');
+  return found;
 }
 
 const publicBucketAcl = defineRule({
@@ -103,60 +76,21 @@ const publicBucketAcl = defineRule({
   appliesTo: ['**/*.tf'],
   check(ctx) {
     const findings = [];
-    const lines = ctx.lines;
-
-    let publicAccessBlockDepth = null;
-    let depth = 0;
-
-    for (let index = 0; index < lines.length; index += 1) {
-      const line = lines[index];
-
-      if (isCommentLine(line)) continue;
-
-      const resourceStart =
-        line.includes('resource "aws_s3_bucket_public_access_block"') &&
-        line.includes('{');
-
-      if (resourceStart) {
-        publicAccessBlockDepth = depth + braceChange(line);
+    for (const { name, text, word, resource, line, column } of readAssignments(ctx.lines)) {
+      let message;
+      if (name === 'acl' && PUBLIC_ACL_VALUES.includes(text)) {
+        message = `S3 bucket ACL "${text}" grants public access. Remove the public ACL and keep the bucket private.`;
+      } else if (name === 'block_public_acls' && word === 'false' && resource === ACCESS_BLOCK) {
+        message = 'S3 public access block disables blocking public ACLs. Set block_public_acls to true.';
+      } else {
+        continue;
       }
-
-      const aclMatch = findPublicAcl(line);
-
-      if (aclMatch !== null) {
-        findings.push({
-          line: index + 1,
-          column: aclMatch.column,
-          message:
-            `S3 bucket ACL "${aclMatch.value}" grants public access. Remove the public ACL and keep the bucket private.`,
-        });
+      if (findings.length === MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        break;
       }
-
-      if (
-        publicAccessBlockDepth !== null &&
-        depth >= publicAccessBlockDepth &&
-        hasDisabledPublicAclBlock(line)
-      ) {
-        const column = line.indexOf('block_public_acls') + 1;
-
-        findings.push({
-          line: index + 1,
-          column,
-          message:
-            'S3 public access block disables blocking public ACLs. Set block_public_acls to true.',
-        });
-      }
-
-      depth += braceChange(line);
-
-      if (
-        publicAccessBlockDepth !== null &&
-        depth < publicAccessBlockDepth
-      ) {
-        publicAccessBlockDepth = null;
-      }
+      findings.push({ line, column, message });
     }
-
     return findings;
   },
 });

@@ -66,3 +66,38 @@ test('does not inspect non-Terraform files', async (t) => {
 
   assert.equal(byRule(result, RULE_ID).length, 0);
 });
+
+test('only reads real assignments', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `# acl = "public-read"
+/* acl = "public-read"
+   acl = "website" */ locals { note = "acl = public-read" }
+resource "aws_s3_bucket" "logs" {
+  bucket_acl  = "public-read"
+  description = "{ acl = \\"public-read\\""
+  acl         = var.acl == "public-read" ? "private" : "private"
+  policy      = <<-EOT
+    acl = "public-read"
+  EOT
+  acl = "private" // acl = "public-read"
+}
+`,
+  });
+  assert.deepEqual(byRule(result, RULE_ID), []);
+});
+
+test('ties block_public_acls to its own resource', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_s3_bucket_public_access_block" "a" { block_public_acls = false }
+module "bucket" {
+  block_public_acls = false
+}
+resource "aws_s3_bucket_public_access_block" "b"  {
+  bucket            = "\${var.name}"
+  block_public_acls = false
+}
+resource "aws_s3_bucket_acl" "c" { acl = "public-read" }
+`,
+  });
+  assert.deepEqual(byRule(result, RULE_ID).map((f) => [f.line, f.column]), [[1, 52], [7, 3], [9, 36]]);
+});
