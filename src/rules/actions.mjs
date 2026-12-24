@@ -182,7 +182,8 @@ const expressionDataflow = defineRule({
 
     for (const step of model.steps) {
       if (step.run === null || step.duplicateRun || step.duplicateEnv) continue;
-      if (!posixShellScope(step).posix) continue;
+      const { shell, posix, explicit } = posixShellScope(step);
+      if (!posix) continue;
 
       const tainted = [];
       const seenNames = new Set();
@@ -193,8 +194,10 @@ const expressionDataflow = defineRule({
         tainted.push(entry);
       }
       if (tainted.length === 0) continue;
-      // The same anchored script with the same env gives the same answer.
-      const key = `${step.run.node.start}|${tainted.map((entry) => `${entry.name}@${entry.line}:${entry.column}`).join('|')}`;
+      // GitHub runs a step without a shell setting in sh when the job has a container.
+      const shellName = shell ?? (explicit || step.inContainer ? 'sh' : 'bash');
+      // The same anchored script with the same env and shell gives the same answer.
+      const key = `${step.run.node.start}|${shellName}|${tainted.map((entry) => `${entry.name}@${entry.line}:${entry.column}`).join('|')}`;
       if (analyzed.has(key)) continue;
       analyzed.add(key);
 
@@ -202,6 +205,7 @@ const expressionDataflow = defineRule({
       const analysis = analyzeShellTaint(
         step.run.text,
         tainted.map((entry) => ({ name: entry.name, sourceEnv: entry.name })),
+        { shell: shellName },
       );
       for (const diagnostic of analysis.diagnostics) {
         ctx.diagnostic?.(diagnostic.code, diagnostic.message);

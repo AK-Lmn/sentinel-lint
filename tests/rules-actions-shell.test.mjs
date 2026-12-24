@@ -117,3 +117,50 @@ test('actions/expression-dataflow reads ${NAME:+word} as the word', async (t) =>
   await accepts(t, ['echo ${T:+--title "$T"}', 'echo ${T:+set}', 'echo ${T+set}']);
   await reports(t, ['echo ${T:+$T}', 'eval "${X:+\'$T\'}"', 'echo ${T:-x}', 'echo ${X:+$(echo $T)}', '${X:+$T} a']);
 });
+
+test('actions/expression-dataflow reads [[ as a command where the shell has no such syntax', async (t) => {
+  const scripts = [
+    '[[ "$A" == x || "$T" ]]',
+    'if [[ "$KIND" == bug || "$T" ]]; then echo y; fi',
+    '[[ a > "$T" ]]',
+    '[[ -n x ; eval "$T"',
+  ];
+  for (const shell of ['sh', 'dash', '/bin/sh -e {0}']) await reports(t, scripts, { shell });
+  await reports(t, scripts, { container: 'alpine:3' });
+  await reports(t, ['sh -c \'[[ "$A" == x || "$T" ]]\'']);
+  await accepts(t, scripts.slice(0, 2), { container: 'alpine:3', shell: 'bash' });
+  for (const shell of ['bash', 'zsh', 'ksh', 'bash -euo pipefail {0}']) await accepts(t, scripts.slice(0, 2), { shell });
+  await accepts(t, ['bash -c \'[[ "$A" == x || "$T" ]]\'']);
+});
+
+test('actions/expression-dataflow does not let a [[ that is no test hide the commands after it', async (t) => {
+  await reports(t, [
+    'A=1 [[ ; eval "$T"',
+    'A=1 [[ a\neval "$T"\n[[ b ]]',
+    'A=1 [[ a && eval "$T" && b ]]',
+    '> log [[ a && eval "$T" ]]',
+    'case x in\n[[) ;;\nesac\neval "$T"',
+    'case x in\n[[) ;;\nesac\neval "$T"\n[[ a ]]',
+    'case x in\n[[ | b) eval "$T" ;;\nesac\n[[ a ]]',
+    'case x in\nb | [[) eval "$T" ;;\nesac\n[[ a ]]',
+    'a=( [[ b )\neval "$T"\n[[ a ]]',
+    '[[ a\neval "$T"',
+    '[[ a\neval "$T"\n]]',
+    '[[ a; eval "$T"; ]]',
+    '[[ a & eval "$T" ]]',
+    '[[ $T == "]]" ]]\neval "$T"',
+    '[[ a ]] && eval "$T"',
+    '"[[" a || "$T" ]]',
+    'if [[ -n a ]] then eval "$T"; fi',
+    'if [[ -n a ]] then tar $T; fi',
+  ]);
+});
+
+test('actions/expression-dataflow reads a test over several lines as one test', async (t) => {
+  await accepts(t, [
+    'if [[ -n "$T" &&\n  "$T" == a* ||\n  ( "$T" != b\n  || ! "$T" == c ) ]]; then echo y; fi',
+    'if [[ "$A" == a\n  || "$T" == b\n]]; then echo y; fi',
+    'while ! [[ "$T" == a || "$T" == b ]]; do :; done',
+    'if a; then [[ b && "$T" ]]; else [[ c && "$T" ]]; fi',
+  ]);
+});

@@ -186,6 +186,7 @@ function readStep(yaml, item, context) {
     jobShell: context.jobShell ?? null,
     workflowShell: context.workflowShell ?? null,
     runsOn: context.runsOn ?? [],
+    inContainer: context.inContainer === true,
     duplicateRun: runs.length > 1,
     duplicateEnv: hasDuplicates(env),
   };
@@ -379,6 +380,7 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
           jobShell: readDefaultsShell(job.value),
           workflowShell,
           runsOn: readRunsOn(job.value),
+          inContainer: mapEntries(job.value, 'container').length > 0,
           scope: nestScope(scope, mapEntries(job.value, 'env').flatMap((entry) => readNamedValues(yaml, entry.value))),
         });
       }

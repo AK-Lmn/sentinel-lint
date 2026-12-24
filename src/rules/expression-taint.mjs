@@ -237,9 +237,9 @@ function chargeAnalysisWork(context, amount = 1) {
 /**
  * Lex POSIX-like shell source. Offsets are zero-based positions in the
  * original script passed by the caller; recursive command substitutions use
- * the same coordinate system.
+ * the same coordinate system. `doubleBrackets` says that the shell has `[[`.
  */
-export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], budget = null) {
+export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], budget = null, doubleBrackets = true) {
   const text = String(input);
   if (budget === null) budget = { remaining: 50000 };
   const tokens = [];
@@ -377,7 +377,7 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
           if (depth >= 8) {
             diagnostics.push({ code: 'shell-parser-depth-limit', message: 'shell parser recursion limit reached; nested command substitution was not analyzed' });
           } else {
-            const innerTokens = lexShell(capture.inner, capture.innerStart, depth + 1, diagnostics, budget);
+            const innerTokens = lexShell(capture.inner, capture.innerStart, depth + 1, diagnostics, budget, doubleBrackets);
             addPart({
               kind: 'substitution',
               start: baseOffset + index,
@@ -400,7 +400,7 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
             addPart({ kind: 'alternative', start: baseOffset + index, end: baseOffset + capture.endIndex });
             const alternativeText = text.slice(alternative, capture.endIndex - 1);
             // A single quote is an ordinary character between double quotes.
-            const inner = lexShell(quote === '"' ? alternativeText.replace(/'/g, ' ') : alternativeText, baseOffset + alternative, depth + 1, diagnostics, budget);
+            const inner = lexShell(quote === '"' ? alternativeText.replace(/'/g, ' ') : alternativeText, baseOffset + alternative, depth + 1, diagnostics, budget, doubleBrackets);
             for (const part of inner.flatMap((token) => token.parts ?? [])) {
               if (part.kind !== 'literal') addPart(quote === '"' ? { ...part, quoted: 'double' } : part);
             }
@@ -448,7 +448,7 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
         if (depth >= 8) {
           diagnostics.push({ code: 'shell-parser-depth-limit', message: 'shell parser recursion limit reached; nested command substitution was not analyzed' });
         } else {
-          const innerTokens = lexShell(capture.inner, capture.innerStart, depth + 1, diagnostics, budget);
+          const innerTokens = lexShell(capture.inner, capture.innerStart, depth + 1, diagnostics, budget, doubleBrackets);
           addPart({
             kind: 'substitution',
             start: baseOffset + index,
@@ -467,7 +467,7 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
   }
 
   finishWord();
-  return markTestRegions(tokens);
+  return doubleBrackets ? markTestRegions(tokens) : tokens;
 }
 
 function lineMap(text) {
@@ -496,7 +496,7 @@ function compoundHeredocOwner(words) {
 }
 
 function parseHeredocLine(lineText, budget = null, diagnostics = []) {
-  const tokens = lexShell(lineText, 0, 0, diagnostics, budget);
+  const tokens = lexShell(lineText, 0, 0, diagnostics, budget, false);
   const commands = [];
   let current = { words: [], heredocs: [], pipesToNext: false };
   let pendingRedirection = null;
@@ -719,8 +719,10 @@ const TEST_BINARY_OPERATORS = new Set(['==', '!=', '=~', '=', '-eq', '-ne', '-lt
 // x[$(cmd)] in the operand is command execution. The string operators only
 // ever read their operands as data.
 const TEST_ARITHMETIC_OPERATORS = new Set(['-eq', '-ne', '-lt', '-le', '-gt', '-ge']);
-const TEST_CONTROL_KEYWORDS = new Set(['then', 'do', 'else', 'elif', 'if', 'while', 'until', '!', 'time', '{']);
 const TEST_REGION_SEPARATORS = new Set(['newline', ';', ';;', '&', '&&', '||', '|', '(', ')']);
+const TEST_WORD_OPERATORS = new Set(['&&', '||', '(', ')', '|', '<', '>']);
+// Shells where [[ is syntax. In sh and dash it is the name of a command.
+const DOUBLE_BRACKET_SHELLS = new Set(['bash', 'zsh', 'ksh']);
 
 function operatorAsWord(token) {
   const word = {
@@ -731,58 +733,90 @@ function operatorAsWord(token) {
     hadQuote: false,
     hadEscape: false,
     testRegion: true,
+    testOperator: token.operator,
   };
   word.text = token.operator;
   return word;
 }
 
 /**
+ * Find the `]]` of the test that opens at a token. Only what the shell itself
+ * takes inside a test is passed over: no separators or here-documents, balanced
+ * parentheses, and a new line only beside `&&`, `||`, `!` or a parenthesis. So
+ * text that is not a test, such as the case pattern `[[)`, hides no commands.
+ * @returns {{end: number, closed: boolean}} The `]]`, or where the search ended.
+ */
+function findTestEnd(tokens, open) {
+  let depth = 0;
+  let needsOperand = true;
+  let afterNewline = false;
+  for (let index = open + 1; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    const operator = token.type === 'operator' ? token.operator : null;
+    if (operator === 'newline') {
+      afterNewline ||= !needsOperand;
+      continue;
+    }
+    if (operator === null) {
+      const text = unquotedStaticWordText(token);
+      if (text === ']]') return { end: index, closed: depth === 0 && index > open + 1 };
+      if (afterNewline) return { end: index, closed: false };
+      needsOperand = text === '!';
+      continue;
+    }
+    if (!TEST_WORD_OPERATORS.has(operator)) return { end: index, closed: false };
+    if (afterNewline && operator !== '&&' && operator !== '||' && operator !== ')') return { end: index, closed: false };
+    afterNewline = false;
+    needsOperand = operator === '&&' || operator === '||' || operator === '(';
+    if (operator === '(') depth += 1;
+    if (operator === ')') {
+      depth -= 1;
+      if (depth < 0) return { end: index, closed: false };
+    }
+  }
+  return { end: tokens.length, closed: false };
+}
+
+/**
  * Join `[[ ... ]]` test expressions into single commands. The plain lexer
  * reads `[[` as a command word and `&&` or `||` inside the test as command
- * separators, which moves later operands into command position. One forward
- * pass: inside a region every operator becomes a plain word, because test
- * syntax has no shell separators. An unclosed region simply runs to the end
- * of the script, which is no worse than reading it as separate commands.
+ * separators, which moves later operands into command position. Inside a test
+ * every operator becomes a plain word, because test syntax has no shell
+ * separators. A `[[` that opens no complete test stays an ordinary word.
  */
 function markTestRegions(tokens) {
   const out = [];
   let atCommandPosition = true;
-  let inTest = false;
-  for (const token of tokens) {
-    if (inTest) {
-      if (token.type === 'word' && unquotedStaticWordText(token) === ']]') {
-        token.testRegion = true;
-        out.push(token);
-        inTest = false;
-        atCommandPosition = true;
-        continue;
-      }
-      if (token.type === 'operator') {
-        if (token.operator === 'newline') continue;
-        out.push(operatorAsWord(token));
-        continue;
-      }
-      token.testRegion = true;
-      out.push(token);
-      continue;
-    }
+  // A search that failed also fails for every `[[` it passed.
+  let noTestBefore = 0;
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
     if (token.type === 'operator') {
       if (TEST_REGION_SEPARATORS.has(token.operator)) atCommandPosition = true;
       out.push(token);
       continue;
     }
-    if (atCommandPosition && unquotedStaticWordText(token) === '[[') {
-      inTest = true;
-      token.testRegion = true;
-      out.push(token);
-      atCommandPosition = false;
-      continue;
+    const text = unquotedStaticWordText(token);
+    if (atCommandPosition && text === '[[' && index >= noTestBefore) {
+      const { end, closed } = findTestEnd(tokens, index);
+      if (closed) {
+        for (const inner of tokens.slice(index, end + 1)) {
+          if (inner.type === 'word') {
+            inner.testRegion = true;
+            out.push(inner);
+          } else if (inner.operator !== 'newline') {
+            out.push(operatorAsWord(inner));
+          }
+        }
+        index = end;
+        // zsh takes "if [[ ... ]] then". The words after a test are a new command.
+        if (tokens[end + 1]?.type === 'word') pushOperator(out, ';', tokens[end].end, tokens[end].end);
+        continue;
+      }
+      noTestBefore = end;
     }
-    if (atCommandPosition && TEST_CONTROL_KEYWORDS.has(staticWordText(token) ?? '')) {
-      atCommandPosition = true;
-    } else if (assignmentInfo(token) === null) {
-      atCommandPosition = false;
-    }
+    // After an assignment, [[ is no longer syntax.
+    atCommandPosition = atCommandPosition && text !== null && RESERVED_COMMAND_PREFIXES.has(text);
     out.push(token);
   }
   return out;
@@ -1524,7 +1558,7 @@ function shellCodeOperand(words, commandIndex) {
   return -1;
 }
 
-function analyzeNestedShellCode(word, state, events, context) {
+function analyzeNestedShellCode(word, state, events, context, shell) {
   if (context.depth >= 8) {
     context.diagnostics.push({ code: 'shell-parser-depth-limit', message: 'shell parser recursion limit reached; nested shell code was not analyzed' });
     return;
@@ -1542,6 +1576,7 @@ function analyzeNestedShellCode(word, state, events, context) {
     lexBudget: context.lexBudget,
     analysisBudget: context.analysisBudget,
     taintClearingEnabled: context.taintClearingEnabled,
+    doubleBrackets: DOUBLE_BRACKET_SHELLS.has(commandBaseName(shell)),
   });
 }
 
@@ -1746,7 +1781,7 @@ function analyzeTokens(tokens, state, events, context) {
         }
       }
 
-      if (operandConsumers.has(wordIndex)) analyzeNestedShellCode(word, preCommandState, events, context);
+      if (operandConsumers.has(wordIndex)) analyzeNestedShellCode(word, preCommandState, events, context, operandConsumers.get(wordIndex));
     }
 
     if (resolved.commandName === 'unset' && canClearTaint) {
@@ -1787,7 +1822,8 @@ function analyzeShellText(text, initialState, events, options) {
     operatorStart: heredoc.operatorStart + baseOffset,
   }));
   const masked = maskHeredocBodies(text, heredocs);
-  const tokens = lexShell(masked, baseOffset, depth, diagnostics, lexBudget);
+  const doubleBrackets = options.doubleBrackets !== false;
+  const tokens = lexShell(masked, baseOffset, depth, diagnostics, lexBudget, doubleBrackets);
   analyzeTokens(tokens, initialState, events, {
     functionNames: definedFunctionNames(tokens),
     depth,
@@ -1810,9 +1846,10 @@ function analyzeShellText(text, initialState, events, options) {
  *
  * @param {string} script Shell source, already decoded out of workflow YAML.
  * @param {Array<object>} initialTaint Entries with name and sourceEnv.
+ * @param {{shell?: string}} [options] Shell that runs the script, bash by default.
  * @returns {{events: object[], tokens: object[], heredocs: object[], diagnostics: object[]}}
  */
-export function analyzeShellTaint(script, initialTaint) {
+export function analyzeShellTaint(script, initialTaint, { shell = 'bash' } = {}) {
   const text = String(script);
   const state = new TaintState();
   for (const entry of initialTaint) {
@@ -1825,7 +1862,7 @@ export function analyzeShellTaint(script, initialTaint) {
   }
   const events = [];
   const diagnostics = [];
-  const analyzed = analyzeShellText(text, state, events, { baseOffset: 0, depth: 0, diagnostics });
+  const analyzed = analyzeShellText(text, state, events, { baseOffset: 0, depth: 0, diagnostics, doubleBrackets: DOUBLE_BRACKET_SHELLS.has(shell) });
   events.sort((left, right) => left.start - right.start || left.end - right.end || compareText(left.sourceEnv, right.sourceEnv));
   return { events, tokens: analyzed.tokens, heredocs: analyzed.heredocs, diagnostics };
 }
