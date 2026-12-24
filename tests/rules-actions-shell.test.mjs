@@ -578,6 +578,7 @@ test('actions/expression-dataflow does not trust a digit test when the name can 
     `set-x() { x="$T"; }\nx="$T"\n${number} || exit 1\nset-x\n${use}`,
     `f() if true; then x="$T"; fi\nx="$T"\n${number} || exit 1\nf\n${use}`,
     `function f\nif true; then x="$T"; fi\nx="$T"\n${number} || exit 1\nf\n${use}`,
+    `x="$T"\ntrap 'a=1; read -r x < f' USR1\n${number} || exit 1\nkill -USR1 $$\n${use}`,
     `shopt -s expand_aliases\nalias exit=:\nx="$T"\n${number} || exit 1\n${use}`,
     `x="$T"\nread -r -a x < f\n${number} || exit 1\n[[ $(( \${x[1]} )) -eq 1 ]]`,
     `x="$T"\nread -r -a x < f\n${number} || exit 1\ny=\${x[1]}\n[[ $(( $y )) -eq 1 ]]`,
