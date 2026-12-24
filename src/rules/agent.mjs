@@ -446,9 +446,9 @@ function shellishTokens(line) {
   return tokens;
 }
 
-const REQUEST_WORD_RE = /(^|[(`"'/])(curl|wget)(?:\.exe)?$/i;
+const REQUEST_WORD_RE = /(?:^|["'/])(curl|wget)(?:\.exe)?$/i;
 // Commands that print their arguments or run them as a script. After one of these, "curl" is text.
-const TEXT_COMMAND_RE = /(?:^|[(`"'/])(?:awk|base64|bash|cat|echo|jq|node|perl|print|printf|python[\d.]*|ruby|sed|sh|tee|zsh)$/i;
+const TEXT_COMMAND_RE = /(?:^|["'/])(?:awk|base64|bash|cat|echo|jq|node|perl|print|printf|python[\d.]*|ruby|sed|sh|tee|zsh)$/i;
 // Options that take the next word, which is then no option and no address.
 const CURL_FLAGS = '[0-9#:BGIJLMNORSVZafghijklnpqsv]*';
 const CURL_VALUE_RE = new RegExp(
@@ -484,83 +484,162 @@ function requestHost(word, afterOption) {
   return UNKNOWN_HOST_RE.test(host) || /^(?!0x)[a-z][\w-]*$/.test(host) ? '' : host;
 }
 
-/** True when a credential of a known vendor is on its way to a host of somebody else. */
-function goesToAnotherVendor(name, hosts) {
-  const vendor = VENDOR_HOSTS.get(name.toUpperCase());
-  if (vendor === undefined) return false;
+/** True when one of the hosts belongs to somebody other than the vendor. */
+function anotherVendor(vendor, hosts) {
   return hosts.some((host) => host !== '' && !LOCAL_HOST_RE.test(host) && !vendor.test(host.replace(VARIABLE_SUBDOMAIN_RE, '')));
 }
 
-/** False when a word opens or closes a command that is not all in it. */
-function isWholeWord(word) {
-  const count = (pattern) => (word.match(pattern) ?? []).length;
-  return count(/\(/g) === count(/\)/g) && count(/`/g) % 2 === 0;
+/**
+ * The requests in one command line, or in one command substitution of it.
+ * `accept` gets the authorization headers that belong to their own request.
+ */
+class RequestReader {
+  constructor(accept) {
+    this.accept = accept;
+    // Headers after "word curl": the word may print them into the next request.
+    this.doubtful = [];
+    this.request = null;
+    this.words = 0;
+    this.printsText = false;
+    this.previous = '';
+  }
+
+  /** `understood` is false when the rest of the request was not read. */
+  finish(understood) {
+    const { request } = this;
+    if (request === null) return;
+    this.request = null;
+    const foreign = new Map();
+    const own = request.headers.filter(({ name }) => {
+      const vendor = VENDOR_HOSTS.get(name.toUpperCase());
+      if (vendor === undefined) return true;
+      if (!foreign.has(vendor)) foreign.set(vendor, !understood || anotherVendor(vendor, request.hosts));
+      return !foreign.get(vendor);
+    });
+    if (request.exact) own.forEach(this.accept);
+    else this.doubtful.push(...own);
+  }
+
+  end(understood) {
+    this.finish(understood);
+    this.doubtful.forEach(this.accept);
+    this.doubtful = [];
+  }
+
+  separator(text) {
+    if (text === '|' || text === '|&') this.finish(true);
+    else this.end(true);
+    this.words = 0;
+    this.printsText = false;
+  }
+
+  word(text, start, end) {
+    this.words += 1;
+    const [, program] = REQUEST_WORD_RE.exec(text) ?? [];
+    if (program !== undefined && !this.printsText) {
+      this.finish(true);
+      this.doubtful = [];
+      this.request = { wget: program.toLowerCase() === 'wget', exact: this.words === 1, headers: [], hosts: [] };
+      this.previous = '';
+      return;
+    }
+    this.printsText ||= TEXT_COMMAND_RE.test(text);
+    const { request, previous: before } = this;
+    if (request === null) return;
+
+    this.previous = '';
+    if ((request.wget ? WGET_VALUE_RE : CURL_VALUE_RE).test(before)) return;
+    const attached = text.startsWith('--header=') ? '--header='.length : 0;
+    if (attached > 0 || before === '--header' || (before === '-H' && !request.wget)) {
+      const found = AUTH_HEADER_RE.exec(bareWord(text.slice(attached), ')`'));
+      if (found !== null) request.headers.push({ start: start + attached, end, name: found[1] ?? found[2] });
+      return;
+    }
+    this.previous = text;
+    const plain = PLAIN_FLAG_RE.test(before) || (!request.wget && CURL_FLAGS_RE.test(before));
+    const host = requestHost(text, before.startsWith('-') && !plain);
+    if (host !== null) request.hosts.push(host);
+  }
 }
+
+// Command substitutions in each other. Text nested deeper is not read.
+const MAX_COMMAND_NESTING = 16;
 
 /**
  * Authorization shaped headers of the curl and wget commands in one line, as
- * spans to leave out of the search for credentials.
+ * spans to leave out of the search for credentials. Quotes, `$( )`, `( )` and
+ * backticks are followed as the shell does, so a parenthesis in quotes means
+ * nothing and a request goes on behind `$(cat file)`.
  */
 function ownAuthHeaders(line) {
   const spans = [];
-  // Headers after "word curl": the word may print them into the next request.
-  let doubtful = [];
-  let request = null;
-  let words = 0;
-  let printsText = false;
-  let previous = '';
+  const accept = (span) => spans.push(span);
+  const open = (closing) => ({ closing, reader: new RequestReader(accept), start: -1, quote: '', parentheses: 0, separator: '' });
+  const frames = [open('')];
+  let index = 0;
 
-  function finish() {
-    if (request === null) return;
-    const own = request.headers.filter(({ name }) => !goesToAnotherVendor(name, request.hosts));
-    (request.exact ? spans : doubtful).push(...own);
-    request = null;
+  function endWord(frame) {
+    if (frame.start === -1) return;
+    if (frame.separator !== '') frame.reader.separator(frame.separator);
+    frame.separator = '';
+    frame.reader.word(line.slice(frame.start, index), frame.start, index);
+    frame.start = -1;
   }
 
-  for (const { start, end, text, separator } of shellishTokens(line)) {
-    if (separator !== '') {
-      finish();
-      words = 0;
-      printsText = false;
-      if (separator !== '|' && separator !== '|&') {
-        spans.push(...doubtful);
-        doubtful = [];
-      }
-    }
-    words += 1;
-    const [, opening, program] = REQUEST_WORD_RE.exec(text) ?? [];
-    const nested = opening === '(' || opening === '`';
-    if (program !== undefined && (!printsText || nested)) {
-      finish();
-      doubtful = [];
-      request = { wget: program.toLowerCase() === 'wget', exact: words === 1 || nested, headers: [], hosts: [] };
-      previous = '';
+  /** Leave the innermost command. Anything still open in it was not understood. */
+  function close(understood) {
+    const frame = frames.pop();
+    endWord(frame);
+    frame.reader.end(understood && frame.quote === '' && frame.parentheses === 0);
+  }
+
+  while (index < line.length) {
+    const frame = frames[frames.length - 1];
+    const char = line[index];
+    if (char === '`' && frame.quote !== "'" && frames.some((entry) => entry.closing === '`')) {
+      while (frames[frames.length - 1].closing !== '`') close(false);
+      close(true);
+      index += 1;
       continue;
     }
-    printsText ||= TEXT_COMMAND_RE.test(text);
-    if (request === null) continue;
-
-    const before = previous;
-    previous = text;
-    if ((request.wget ? WGET_VALUE_RE : CURL_VALUE_RE).test(before)) {
-      previous = '';
-    } else {
-      const attached = text.startsWith('--header=') ? '--header='.length : 0;
-      if (attached > 0 || before === '--header' || (before === '-H' && !request.wget)) {
-        const found = AUTH_HEADER_RE.exec(bareWord(text.slice(attached), ')`'));
-        if (found !== null) request.headers.push({ start: start + attached, end, name: found[1] ?? found[2] });
-        previous = '';
-      } else {
-        const plain = PLAIN_FLAG_RE.test(before) || (!request.wget && CURL_FLAGS_RE.test(before));
-        const host = requestHost(text, before.startsWith('-') && !plain);
-        if (host !== null) request.hosts.push(host);
-      }
+    if (frame.quote === '' && (char === ' ' || char === '\t' || char === '|' || char === ';' || char === '&')) {
+      endWord(frame);
+      if (char !== ' ' && char !== '\t') frame.separator += char;
+      index += 1;
+      continue;
     }
-    // The words of a command inside this one, or after it, are not its options.
-    if (!isWholeWord(text)) finish();
+    if (frame.quote === '' && char === ')' && frame.closing === ')' && frame.parentheses === 0) {
+      close(true);
+      index += 1;
+      continue;
+    }
+    const wordStart = frame.start === -1;
+    if (wordStart) frame.start = index;
+    if (char === '\\' && frame.quote !== "'") {
+      index = Math.min(index + 2, line.length);
+      continue;
+    }
+    if (frame.quote !== '') {
+      if (char === frame.quote) frame.quote = '';
+    } else if (char === '"' || char === "'") {
+      frame.quote = char;
+    }
+    const plain = frame.quote === '';
+    const substitution = frame.quote !== "'" && (char === '`' || line.startsWith('$(', index));
+    const group = plain && char === '(' && (wordStart || /[<>=]/.test(line[index - 1]));
+    if (substitution || group) {
+      if (frames.length > MAX_COMMAND_NESTING) return [];
+      frames.push(open(char === '`' ? '`' : ')'));
+      index += char === '$' ? 2 : 1;
+      continue;
+    }
+    if (plain && char === '(') frame.parentheses += 1;
+    if (plain && char === ')' && frame.parentheses > 0) frame.parentheses -= 1;
+    index += 1;
   }
-  finish();
-  return [...spans, ...doubtful];
+  const complete = frames.length === 1;
+  while (frames.length > 0) close(complete);
+  return spans;
 }
 
 /**
