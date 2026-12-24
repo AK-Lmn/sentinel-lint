@@ -607,6 +607,8 @@ test('actions/expression-dataflow does not trust a digit test when code for late
     `x="$T"\nc='f() { x="$T"; }'\nsource /dev/stdin <<< "$c"\n${guard}\nf\n${use}`,
     `cat > lib.sh <<'EOF'\ntrap 'x="$T"' USR1\nEOF\n. ./lib.sh\nx="$T"\n${guard}\nkill -USR1 $$\n${use}`,
     `x="$T"\nsource ./lib.sh\n${guard}\nf\n${use}`,
+    `PS4='$((T))'\nx="$T"\n${guard}\nset -x\n:\n${use}`,
+    `x="$T"\n${guard}\nexport PS4='$((T))'\nset -x\n:\n${use}`,
     `x="$T"\nc='x="$T"'\n${guard}\nmapfile -t -c 1 -C 'eval "$c";:' lines < f\n${use}`,
   ]);
   await accepts(t, [
@@ -614,6 +616,7 @@ test('actions/expression-dataflow does not trust a digit test when code for late
     `x="$T"\ntrap 'code=$?; if [ "$code" -ne 0 ]; then echo "failed: $code" >&2; fi; exit "$code"' EXIT\n${guard}\n${use}`,
     `x="$T"\ncleanup() { rm -f out; }\ntrap cleanup EXIT INT\n${guard}\n${use}`,
     `x="$T"\nmapfile -t lines < f\n${guard}\n${use}`,
+    `set -x\nx="$T"\n${guard}\n${use}`,
   ]);
 });
 

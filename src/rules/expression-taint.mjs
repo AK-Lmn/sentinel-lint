@@ -1253,6 +1253,8 @@ function collectWrites(commands, depth = 0) {
       }
     }
   }
+  // Under set -x, bash reads the text of PS4 again in front of each command, also what $(( )) in it runs.
+  if (names.has('PS4')) unknown.installs = true;
   return { names, unknown };
 }
 
