@@ -298,9 +298,10 @@ export const TOKEN_PATTERNS = Object.freeze([
     regex: /\bnapi_[A-Za-z0-9]{64}\b/g,
   },
   {
-    // Generated passwords mix upper and lower case, a name such as npg_connectionpool does not.
+    // Generated passwords have 12 characters in mixed case. Without a digit the
+    // text may be a name such as npg_createClient, so it has to stand in a URL.
     kind: 'Neon database password',
-    regex: /\bnpg_(?=[a-z0-9]*[A-Z])(?=[A-Z0-9]*[a-z])[A-Za-z0-9]{12,}\b/g,
+    regex: /\bnpg_(?=[a-z0-9]*[A-Z])(?=[A-Z0-9]*[a-z])(?:(?=[A-Za-z]*[0-9])[A-Za-z0-9]{12}\b|(?<=:npg_)[A-Za-z]{12}(?=@))/g,
   },
   {
     kind: 'private key block',
