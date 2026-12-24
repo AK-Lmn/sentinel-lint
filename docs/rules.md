@@ -470,6 +470,32 @@ so a templated value or `kind` is not reported. It does not resolve aliases, and
 it does not follow a flow mapping written over several lines or one that wraps a
 whole document. Other kinds, including custom resources, are ignored.
 
+## circleci/mutable-orb
+
+- Severity: warning
+- CWE: CWE-1357
+- Files: `.circleci/config.yml`, `.circleci/config.yaml`
+
+Reports an entry in the top-level `orbs:` mapping that is `volatile`, pins only a
+major version such as `@1`, or has no version. A new orb release can then change
+what the pipeline runs without any change to the repository.
+
+```yaml
+# finding
+orbs:
+  node: circleci/node@volatile
+
+# safe
+orbs:
+  node: circleci/node@5.2.0
+```
+
+A `major.minor` version such as `@5.2` is not reported, and neither are `dev:`
+versions or references built from `<< ... >>` parameters. Inline orbs are not
+references, and the `orbs:` they declare themselves are not read. Flow mappings
+are read only when written on one line. Aliases and block scalars are not
+read.
+
 ## mcp/cross-server-toxic-flow
 
 - Severity: error
