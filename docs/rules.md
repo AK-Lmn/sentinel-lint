@@ -1580,6 +1580,28 @@ credentials. Comments, `index-url` alone, empty values and entries outside a
 single `--index-url` that combines or proxies both indexes, or pin exact
 versions with hashes. Findings are capped at 100 per file.
 
+## supply-chain/pip-http-index-url
+
+- Severity: warning
+- CWE: CWE-319
+- Files: `**/requirements*.txt`, `**/constraints*.txt`, `**/pip.conf`, `**/pip.ini`
+
+Reports plaintext `http://` package indexes set through `--index-url` or
+`-i` in requirements and constraints files, or through `index-url` inside
+a section of `pip.conf` or `pip.ini`. Use the HTTPS address of the index to
+protect downloads from on-path tampering.
+
+```text
+# finding
+--index-url http://packages.example.com/simple
+
+# safe
+--index-url https://packages.example.com/simple
+```
+
+Localhost and IPv4 and IPv6 loopback indexes stay clean. Finding messages omit
+URLs, which may contain credentials. Findings are capped at 100 per file.
+
 ## terraform/public-bucket-acl
 
 Severity: `critical` | CWE: CWE-732 | Applies to: `**/*.tf`
