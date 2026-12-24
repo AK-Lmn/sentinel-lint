@@ -14,6 +14,7 @@ import { promises as fs, realpathSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import { applyBaseline, BaselineError, formatBaseline, loadBaseline } from './baseline.mjs';
 import { ConfigError, CONFIG_FILE, DEFAULT_CONFIG, loadConfig } from './config.mjs';
 import { resolveRules, scan } from './engine.mjs';
 import { formatReport, REPORTER_NAMES } from './reporters/index.mjs';
@@ -50,6 +51,9 @@ Scan options:
   --plugin <file>        Load an extra rule module, repeatable
   --max-findings <n>     Cap the findings printed by the terminal reporter
   -q, --quiet            Print only the summary line
+  --baseline <file>      Fail only on findings that are not in this baseline
+  --write-baseline <file>
+                         Record the current findings as a baseline and exit 0
   --color / --no-color   Force ANSI colors on or off
 
 Init options:
@@ -59,7 +63,7 @@ General:
   -h, --help             Show this text
   -v, --version          Print the version
 
-Exit codes: 0 clean, 1 findings at or above the threshold, 2 usage or config error, 3 internal error,
+Exit codes: 0 clean, 1 findings at or above the threshold, 2 usage, config or baseline error, 3 internal error,
 4 scan incomplete: a file or rule could not be checked, so the result is not a pass.
 --fail-on off always exits 0 after a scan.
 `;
@@ -80,6 +84,8 @@ const VALUE_FLAGS = new Set([
   'include',
   'exclude',
   'plugin',
+  'baseline',
+  'write-baseline',
 ]);
 
 const BOOLEAN_FLAGS = new Set([
@@ -125,6 +131,8 @@ export function parseArgv(argv) {
     include: [],
     exclude: [],
     plugins: [],
+    baseline: null,
+    writeBaseline: null,
     force: false,
     help: false,
     version: false,
@@ -214,6 +222,9 @@ export function parseArgv(argv) {
       options.exclude.push(value);
     } else if (name === 'plugin') {
       options.plugins.push(value);
+    } else if (name === 'baseline' || name === 'write-baseline') {
+      if (value === '' || value === '-') throw new UsageError(`option "--${name}" needs a file path`);
+      options[toCamel(name)] = value;
     }
   }
 
@@ -232,6 +243,12 @@ export function parseArgv(argv) {
   if (options.command !== 'scan' && options.plugins.length > 0) {
     throw new UsageError('--plugin is only valid for scan');
   }
+  if (options.command !== 'scan' && (options.baseline !== null || options.writeBaseline !== null)) {
+    throw new UsageError('--baseline and --write-baseline are only valid for scan');
+  }
+  if (options.baseline !== null && options.writeBaseline !== null) {
+    throw new UsageError('--baseline and --write-baseline cannot be used together');
+  }
   if (options.command !== 'init' && options.force) {
     throw new UsageError('--force is only valid for init');
   }
@@ -245,17 +262,36 @@ function write(stream, text) {
 
 function summarize(result) {
   const { summary } = result;
-  return `sentinel-lint: ${summary.findings} ${summary.findings === 1 ? 'finding' : 'findings'} in ${
+  const line = `sentinel-lint: ${summary.findings} ${summary.findings === 1 ? 'finding' : 'findings'} in ${
     summary.filesScanned
   } ${summary.filesScanned === 1 ? 'file' : 'files'}`;
+  if (result.baseline === undefined) return line;
+  const stale = result.baseline.stale.length;
+  return `${line} (${result.baseline.known} known, ${result.baseline.new} new, ${stale} stale baseline ${
+    stale === 1 ? 'entry' : 'entries'
+  })`;
+}
+
+/** Whether two paths name one file, also through a link. Either may not exist yet. */
+async function isSameFile(left, right) {
+  if (right === null) return false;
+  const real = async (file) => {
+    try {
+      return await fs.realpath(file);
+    } catch {
+      const parent = await fs.realpath(path.dirname(file)).catch(() => path.dirname(file));
+      return path.join(parent, path.basename(file));
+    }
+  };
+  return left === right || (await real(left)) === (await real(right));
 }
 
 /**
- * Findings come first. Without one, a scan that could not check everything is
+ * Findings come first, except those that a baseline knows. Without one, a scan that could not check everything is
  * not a pass, unless the caller asked never to fail.
  */
 export function exitCodeFor(result, threshold) {
-  if (result.findings.some((finding) => meetsThreshold(finding.severity, threshold))) return EXIT_CODES.findings;
+  if (result.findings.some((finding) => finding.baselineState !== 'unchanged' && meetsThreshold(finding.severity, threshold))) return EXIT_CODES.findings;
   if (result.complete === false && threshold !== 'off' && threshold !== 'none') return EXIT_CODES.incomplete;
   return EXIT_CODES.ok;
 }
@@ -317,8 +353,19 @@ async function commandScan(options, io) {
     failOn: options.failOn ?? configResult.config.failOn,
   };
 
+  const resolvePath = (value) => (value === null ? null : path.resolve(io.cwd, value));
+  const baselinePath = resolvePath(options.baseline);
+  const writeBaselinePath = resolvePath(options.writeBaseline);
+  const reportPath = options.output === '-' ? null : resolvePath(options.output);
+  if (reportPath !== null && (await isSameFile(reportPath, baselinePath ?? writeBaselinePath))) {
+    throw new UsageError('--output and the baseline must be different files');
+  }
+  // Read the baseline before scanning so that a broken one fails fast.
+  const baseline = baselinePath === null ? null : await loadBaseline(baselinePath, options.baseline);
+
   const rules = await loadRulesForScan(configResult, options.plugins);
-  const result = await scan({ root: target, config, rules });
+  const scanned = await scan({ root: target, config, rules });
+  const result = baseline === null ? scanned : applyBaseline(scanned, baseline);
 
   const format = options.format ?? 'terminal';
   const report = formatReport(format, result, {
@@ -348,7 +395,29 @@ async function commandScan(options, io) {
   if (!result.complete && (format !== 'terminal' || (options.output !== null && options.output !== '-'))) {
     write(io.stderr, incompleteNotice(result));
   }
-  return exitCodeFor(result, config.failOn ?? DEFAULT_CONFIG.failOn);
+
+  const threshold = config.failOn ?? DEFAULT_CONFIG.failOn;
+  if (writeBaselinePath !== null) {
+    try {
+      await fs.writeFile(writeBaselinePath, formatBaseline(result.findings), 'utf8');
+    } catch (error) {
+      throw new BaselineError(`could not write baseline file ${options.writeBaseline}: ${error.code ?? error.message}`);
+    }
+    if (!options.quiet) {
+      const count = result.findings.length;
+      write(
+        io.stderr,
+        `sentinel-lint: wrote baseline with ${count} ${count === 1 ? 'finding' : 'findings'} to ${options.writeBaseline}\n`,
+      );
+    }
+    // Every finding is recorded, so only the parts that were not checked are left.
+    if (!result.complete) {
+      write(io.stderr, 'sentinel-lint: this baseline comes from an incomplete scan, so findings in the parts that could not be checked are not in it\n');
+    }
+    return exitCodeFor({ ...result, findings: [] }, threshold);
+  }
+
+  return exitCodeFor(result, threshold);
 }
 
 async function commandRules(options, io) {
@@ -480,7 +549,12 @@ export async function run(argv, io = {}) {
     if (options.command === 'init') return await commandInit(options, streams);
     throw new UsageError(`unknown command "${options.command}"`);
   } catch (error) {
-    if (error instanceof UsageError || error instanceof ConfigError || error instanceof PluginError) {
+    if (
+      error instanceof UsageError ||
+      error instanceof ConfigError ||
+      error instanceof PluginError ||
+      error instanceof BaselineError
+    ) {
       write(streams.stderr, `sentinel-lint: ${singleLine(error.message)}\n`);
       return EXIT_CODES.usage;
     }

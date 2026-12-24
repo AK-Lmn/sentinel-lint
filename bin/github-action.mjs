@@ -3,6 +3,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
+import { applyBaseline, BaselineError, loadBaseline } from '../src/baseline.mjs';
 import { ConfigError, loadConfig } from '../src/config.mjs';
 import { EXIT_CODES, exitCodeFor, incompleteNotice, isDirectInvocation, loadRulesForScan } from '../src/cli.mjs';
 import { scan } from '../src/engine.mjs';
@@ -244,6 +245,7 @@ export async function parseActionInputs(env, cwd = process.cwd()) {
   const sarifFileInput = inputValue(env, 'SENTINEL_INPUT_SARIF_FILE', 'sentinel-lint.sarif') || 'sentinel-lint.sarif';
   const failOnInput = inputValue(env, 'SENTINEL_INPUT_FAIL_ON', 'high').trim().toLowerCase() || 'high';
   const argsInput = inputValue(env, 'SENTINEL_INPUT_ARGS', '');
+  const baselineInput = inputValue(env, 'SENTINEL_INPUT_BASELINE', '');
 
   if (!Object.hasOwn(FORMATS, formatInput)) {
     throw new ActionInputError(`format must be one of sarif, text or json; got "${formatInput}"`);
@@ -260,6 +262,11 @@ export async function parseActionInputs(env, cwd = process.cwd()) {
 
   const configPath = configInput === '' ? null : await resolvePathInput(configInput, cwd, workspace, 'config');
   const sarifFile = await resolveOutputPath(path.resolve(cwd, sarifFileInput), workspace);
+  const baselinePath =
+    baselineInput === '' ? null : await resolvePathInput(baselineInput, cwd, workspace, 'baseline');
+  if (baselinePath !== null && formatInput === 'sarif' && baselinePath === sarifFile) {
+    throw new ActionInputError('sarif-file and baseline must be different files');
+  }
   const extra = parseExtraArgs(argsInput);
 
   for (let index = 0; index < extra.plugins.length; index += 1) {
@@ -272,6 +279,7 @@ export async function parseActionInputs(env, cwd = process.cwd()) {
     requestedTarget: path.resolve(cwd, scanPathInput),
     targetIsFile: targetStat.isFile(),
     configPath,
+    baselinePath,
     format: formatInput,
     reporter: FORMATS[formatInput],
     sarifFile,
@@ -294,11 +302,18 @@ export function escapeSummaryCell(value) {
     .replace(/\bwww\./gi, 'www&#46;');
 }
 
+function baselineCounts(result) {
+  if (result.baseline === undefined) return '';
+  const stale = result.baseline.stale.length;
+  return ` (${result.baseline.known} known, ${result.baseline.new} new, ${stale} stale baseline ${stale === 1 ? 'entry' : 'entries'})`;
+}
+
 export function buildStepSummary(result, inputs, exitCode) {
+  const counts = baselineCounts(result);
   const lines = [
     '## sentinel-lint',
     '',
-    `**${result.summary.findings} ${result.summary.findings === 1 ? 'finding' : 'findings'}** in **${result.summary.filesScanned} ${result.summary.filesScanned === 1 ? 'file' : 'files'}**. Threshold \`${inputs.failOn}\`. Exit code \`${exitCode}\`.`,
+    `**${result.summary.findings} ${result.summary.findings === 1 ? 'finding' : 'findings'}**${counts} in **${result.summary.filesScanned} ${result.summary.filesScanned === 1 ? 'file' : 'files'}**. Threshold \`${inputs.failOn}\`. Exit code \`${exitCode}\`.`,
     '',
   ];
 
@@ -312,22 +327,41 @@ export function buildStepSummary(result, inputs, exitCode) {
 
   if (result.findings.length === 0) {
     lines.push('No findings were reported by the active rules.', '');
-    return `${lines.join('\n')}\n`;
+  } else {
+    const withBaseline = result.baseline !== undefined;
+    lines.push(`| Severity | Rule | Location | Message |${withBaseline ? ' Baseline |' : ''}`);
+    lines.push(`| --- | --- | --- | --- |${withBaseline ? ' --- |' : ''}`);
+    // New findings first, so known ones cannot push them out of the table.
+    const shown = [
+      ...result.findings.filter((finding) => finding.baselineState !== 'unchanged'),
+      ...result.findings.filter((finding) => finding.baselineState === 'unchanged'),
+    ].slice(0, 20);
+    for (const finding of shown) {
+      const location = finding.file === null ? 'repository' : `${finding.file}:${finding.line}:${finding.column}`;
+      const state = withBaseline ? ` ${finding.baselineState === 'unchanged' ? 'known' : 'new'} |` : '';
+      lines.push(
+        `| ${escapeSummaryCell(finding.severity)} | ${escapeSummaryCell(finding.ruleId)} | ${escapeSummaryCell(location)} | ${escapeSummaryCell(finding.message)} |${state}`,
+      );
+    }
+    if (result.findings.length > shown.length) {
+      lines.push('', `${result.findings.length - shown.length} more findings are in the full report.`);
+    }
+    lines.push('');
   }
 
-  lines.push('| Severity | Rule | Location | Message |');
-  lines.push('| --- | --- | --- | --- |');
-  const shown = result.findings.slice(0, 20);
-  for (const finding of shown) {
-    const location = finding.file === null ? 'repository' : `${finding.file}:${finding.line}:${finding.column}`;
-    lines.push(
-      `| ${escapeSummaryCell(finding.severity)} | ${escapeSummaryCell(finding.ruleId)} | ${escapeSummaryCell(location)} | ${escapeSummaryCell(finding.message)} |`,
-    );
+  const stale = result.baseline?.stale ?? [];
+  if (stale.length > 0) {
+    lines.push('Stale baseline entries:', '');
+    lines.push('| File | Rule | Recorded | Found |');
+    lines.push('| --- | --- | --- | --- |');
+    for (const entry of stale.slice(0, 20)) {
+      lines.push(
+        `| ${escapeSummaryCell(entry.file ?? 'repository')} | ${escapeSummaryCell(entry.ruleId)} | ${entry.count} | ${entry.matched} |`,
+      );
+    }
+    if (stale.length > 20) lines.push('', `${stale.length - 20} more stale entries are not shown.`);
+    lines.push('');
   }
-  if (result.findings.length > shown.length) {
-    lines.push('', `${result.findings.length - shown.length} more findings are in the full report.`);
-  }
-  lines.push('');
   return `${lines.join('\n')}\n`;
 }
 
@@ -360,15 +394,21 @@ async function performScan(inputs, cwd) {
     failOn: inputs.cliFailOn,
   };
 
+  const baseline =
+    inputs.baselinePath === null
+      ? null
+      : await loadBaseline(inputs.baselinePath, path.relative(inputs.workspace, inputs.baselinePath));
+
   const rules = await loadRulesForScan(configResult, inputs.extra.plugins);
   // The rules go by the name of a file, so a link keeps the name it was given.
   const root = inputs.targetIsFile ? inputs.requestedTarget : inputs.scanTarget;
-  const result = await scan({ root, config, rules });
+  const scanned = await scan({ root, config, rules });
+  const result = baseline === null ? scanned : applyBaseline(scanned, baseline);
   return { configResult, result };
 }
 
 function summarize(result) {
-  return `sentinel-lint: ${result.summary.findings} ${result.summary.findings === 1 ? 'finding' : 'findings'} in ${result.summary.filesScanned} ${result.summary.filesScanned === 1 ? 'file' : 'files'}`;
+  return `sentinel-lint: ${result.summary.findings} ${result.summary.findings === 1 ? 'finding' : 'findings'} in ${result.summary.filesScanned} ${result.summary.filesScanned === 1 ? 'file' : 'files'}${baselineCounts(result)}`;
 }
 
 function sarifReport(result, inputs) {
@@ -447,7 +487,10 @@ export async function runGitHubAction(env = process.env, io = {}) {
     }
   } catch (error) {
     const usage =
-      error instanceof ActionInputError || error instanceof ConfigError || error instanceof PluginError;
+      error instanceof ActionInputError ||
+      error instanceof ConfigError ||
+      error instanceof PluginError ||
+      error instanceof BaselineError;
     exitCode = usage ? EXIT_CODES.usage : EXIT_CODES.internal;
     const message = error && error.message ? error.message : String(error);
     write(stderr, `sentinel-lint: ${usage ? '' : 'internal error: '}${singleLine(usage ? message : (error && error.stack) || message)}\n`);

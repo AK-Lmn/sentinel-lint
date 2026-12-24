@@ -472,6 +472,60 @@ YAML words `yes` and `on` mean the same. A quoted `"true"` without a `!!bool` ta
 is not reported, because Kubernetes rejects it. The rule does not render Helm templates, so
 `privileged: {{ .Values.privileged }}` is not reported. Text in block scalars outside `command` and `args`, such as ConfigMap data, is ignored.
 
+## k8s/host-network-enabled
+
+- Severity: error
+- CWE: CWE-250
+- Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
+
+Reports `hostNetwork: true`, `hostPID: true` and `hostIPC: true` in a pod spec,
+one finding for each. The pod spec is located by `kind`: `Pod`, `PodTemplate`,
+`Deployment`, `StatefulSet`, `DaemonSet`, `ReplicaSet`,
+`ReplicationController`, `Job` and `CronJob`, also as items of a `List`.
+
+```yaml
+# finding
+kind: Pod
+spec:
+  hostNetwork: true
+
+# safe
+kind: Pod
+spec:
+  hostNetwork: false
+```
+
+The value and the `kind` can be written in any YAML form: block, flow, JSON,
+quoted or escaped keys, an alias or a `<<` merge key. A quoted `"true"` is not
+reported, because Kubernetes rejects it. The rule does not render Helm templates,
+so a templated value or `kind` is not reported. Other kinds, including custom
+resources, are ignored.
+
+## circleci/mutable-orb
+
+- Severity: warning
+- CWE: CWE-1357
+- Files: `.circleci/config.yml`, `.circleci/config.yaml`
+
+Reports an entry in the top-level `orbs:` mapping that is `volatile`, pins only a
+major version such as `@1`, or has no version. A new orb release can then change
+what the pipeline runs without any change to the repository.
+
+```yaml
+# finding
+orbs:
+  node: circleci/node@volatile
+
+# safe
+orbs:
+  node: circleci/node@5.2.0
+```
+
+A `major.minor` version such as `@5.2` is not reported, and neither are `dev:`
+versions or references built from `<< ... >>` parameters. Inline orbs are not
+references, and the `orbs:` they declare themselves are not read. The mapping can
+be written in any YAML form, also through an alias or a `<<` merge key.
+
 ## mcp/cross-server-toxic-flow
 
 - Severity: error

@@ -291,3 +291,8 @@ export function findTokenMatches(text) {
   }
   return kept;
 }
+
+/** A rule that stops at a number of findings says that there are more. */
+export function reportFindingLimit(ctx, limit) {
+  ctx.diagnostic?.('finding-limit', `${ctx.path}: only the first ${limit} findings of a rule are listed for this file`);
+}

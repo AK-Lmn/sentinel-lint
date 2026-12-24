@@ -899,6 +899,8 @@ export function readYaml(input, options = {}) {
     return attach(node, properties);
   }
 
+  // Set when a document goes on after a syntax error.
+  let continued = false;
   while (pos < size) {
     skipToToken();
     if (pos >= size) break;
@@ -909,13 +911,17 @@ export function readYaml(input, options = {}) {
     if (atMarker()) {
       const opens = text[pos] === '-';
       pos += 3;
+      continued = false;
       if (!opens) {
         skipLine();
         continue;
       }
     }
     const before = pos;
-    documents.push(readBlock(-1, true, false));
+    const root = readBlock(-1, true, false);
+    root.continued = continued;
+    continued = true;
+    documents.push(root);
     skipToToken();
     if (pos < size && !atMarker()) {
       if (firstOnLine() || text.charCodeAt(pos) !== HASH) fail('unexpected text after the document', pos);

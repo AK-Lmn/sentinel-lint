@@ -39,15 +39,18 @@ A security release. Update if you use sentinel-lint to block pull requests.
 - Added `actions/github-script-injection`, which reports untrusted expressions in the script of `actions/github-script`. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#42](https://github.com/draarivpatel-ui/sentinel-lint/pull/42).
 - Added `supply-chain/npmrc-strict-ssl-off`, which reports an `.npmrc` that turns TLS verification off or uses a registry without HTTPS. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#43](https://github.com/draarivpatel-ui/sentinel-lint/pull/43).
 - Added `k8s/privileged-container`, which reports privileged containers in Kubernetes manifests and Helm charts. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#44](https://github.com/draarivpatel-ui/sentinel-lint/pull/44).
-- Thank you @thecodeworm for all three. The pack now has 38 rules.
+- Added `k8s/host-network-enabled`, which reports a pod spec that shares the network, PID or IPC namespace of its node. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#48](https://github.com/draarivpatel-ui/sentinel-lint/pull/48).
+- Added `circleci/mutable-orb`, which reports a CircleCI orb on `volatile`, a major-only version or no version. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#49](https://github.com/draarivpatel-ui/sentinel-lint/pull/49).
+- Added `--write-baseline` and `--baseline`, and a `baseline` input for the GitHub Action, so that only new findings fail a scan. A baseline inside the scanned folder can be edited by the pull request being checked, so changes to it need review. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#47](https://github.com/draarivpatel-ui/sentinel-lint/pull/47).
+- Thank you @thecodeworm for all of these. The pack now has 40 rules.
 - `getMembers` returns every entry of a repeated JSON key.
 
 ### Upgrade impact
 
-- Expect new findings where an unsafe setting was written in one of the forms above, and from the three new rules.
+- Expect new findings where an unsafe setting was written in one of the forms above, and from the five new rules.
 - A scan that could not check everything now exits with 4 instead of 0. These are all the causes:
   - more than `maxFiles` files, or more than a million files and folders in total
-  - a workflow, action, Dockerfile, Compose, Kubernetes or Helm, agent, MCP, `package.json` or `.npmrc` file above `maxFileSize`. Any YAML file below `.github`, `k8s/`, `manifests/`, `deploy/` or `charts/` counts. A large generated file, such as a CRD bundle, is the most likely case
+  - a workflow, action, Dockerfile, Compose, Kubernetes or Helm, CircleCI, agent, MCP, `package.json` or `.npmrc` file above `maxFileSize`. Any YAML file below `.github`, `k8s/`, `manifests/`, `deploy/` or `charts/` counts. A large generated file, such as a CRD bundle, is the most likely case
   - one of those files as a symbolic link to a file that the scan did not read
   - a file or folder that cannot be read, or folders more than 32 levels deep
   - a rule or plugin that fails, or a file that is too large or too deeply nested for a rule
