@@ -1341,6 +1341,39 @@ fd, path = tempfile.mkstemp()
 Use `tempfile.NamedTemporaryFile` or `tempfile.mkstemp`. Both create the file
 when they choose its name.
 
+## repo/python-flask-debug-true
+
+- Severity: warning
+- CWE: CWE-489
+- Files: `**/*.py`
+
+Flags `run(..., debug=True)` on a name that the file assigns from `Flask(...)`,
+and on `Flask(...)` directly. Flask then starts the Werkzeug debugger, whose
+console runs Python code from the browser and is protected only by a PIN.
+
+```python
+from flask import Flask
+app = Flask(__name__)
+app.run(debug=True)  # finding
+app.run(debug=os.environ.get("DEBUG") == "1")  # clean
+```
+
+A call under `if __name__ == "__main__":` is reported too, because
+`python app.py` also starts it on a server. Imported names such as
+`import flask as f` are followed. Other `run` functions, such as
+`asyncio.run(main(), debug=True)`, are not reported, and comments and string
+literals are ignored.
+
+The rule goes by the name in the whole file. Once a file assigns `app` from
+`Flask(...)`, every `app.run(debug=True)` in it is reported, also where a
+function has a parameter or another object with that name.
+
+Not covered: an app that only comes from another file or from a subclass of
+`Flask`, `app.debug = True`, and `debug` set in the app configuration, passed by
+position, or taken from a variable or `**kwargs`. A name such as `app` in
+`app = create_app()` is followed only if the file also assigns it from
+`Flask(...)`.
+
 ## supply-chain/lifecycle-script
 
 Severity: `error` | CWE: CWE-829 | OWASP: A08:2021-Software and Data Integrity Failures | Applies to: `**/package.json`

@@ -841,6 +841,111 @@ const pythonTempfileMktemp = defineRule({
   },
 });
 
+// Imports, function definitions, calls, every other bracket and debug=True,
+// read from masked text. A definition is consumed so that its name is never
+// read as a call.
+const FLASK_PART_RE =
+  /(?<![\w.])(?:from\b\s*(?<module>[\w.]+)\s+import\s+(?:\((?<bracket>[^()]*)\)|(?<names>(?:[^\n;\\]|\\(?:\r?\n|.))*))|import\s+(?<modules>(?:[^\n;\\]|\\(?:\r?\n|.))*)|def\s+\w+|(?<callee>[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*){0,9})\s*\()|(?<chainedRun>\.\s*run\s*\()|[()]|(?<![\w.])(?<debug>debug\s*=\s*True)\b/g;
+const PYTHON_TARGET_RE = /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$/;
+
+/** The names that `app = `, `app: Flask = ` or `(app := ` in front of `index` assign to. */
+function assignedNames(masked, index) {
+  const before = masked.slice(Math.max(0, index - 200), index);
+  const start = Math.max(...['\n', ';', '('].map((char) => before.lastIndexOf(char)));
+  const parts = before.slice(start + 1).split('=');
+  if (parts.length < 2 || parts.pop().trim() !== '') return [];
+  // f(app=Flask(...)) names a parameter.
+  if (before[start] === '(' && !parts[0].trimEnd().endsWith(':')) return [];
+  const names = parts.map((part) => part.replace(/:.*$/, '').trim());
+  return names.every((name) => PYTHON_TARGET_RE.test(name)) ? names : [];
+}
+
+/** Where run is called with debug=True on a Flask(...) object or a name assigned from one. */
+function flaskDebugCalls(masked) {
+  const moduleNames = new Set();
+  const classNames = new Set();
+  const created = [];
+  const runs = new Set();
+  const open = [];
+  let closed = null;
+  let closedEnd = 0;
+  for (const match of masked.matchAll(FLASK_PART_RE)) {
+    const { module, bracket, names, modules, callee, chainedRun, debug } = match.groups;
+    if (module !== undefined || modules !== undefined) {
+      if (module !== undefined && module !== 'flask') continue;
+      for (const entry of (bracket ?? names ?? modules).replace(/\\\r?\n/g, ' ').split(',')) {
+        const imported = PYTHON_IMPORT_NAME_RE.exec(entry.trim());
+        if (!imported) continue;
+        const [, original, alias] = imported;
+        if (module === undefined) {
+          if (original === 'flask') moduleNames.add(alias ?? original);
+        } else if (original === 'Flask' || original === '*') {
+          classNames.add(alias ?? 'Flask');
+        }
+      }
+    } else if (callee !== undefined) {
+      const path = callee.replace(/\s+/g, '');
+      const call = { index: match.index, path };
+      if (path.endsWith('.run')) call.receiver = path.slice(0, -'.run'.length);
+      else created.push(call);
+      open.push(call);
+    } else if (chainedRun !== undefined) {
+      const isChained = closed !== null && masked.slice(closedEnd, match.index).trim() === '';
+      open.push(isChained ? { index: closed.index, chainedTo: closed } : null);
+      closed = null; // the text behind it is read once
+    } else if (match[0] === '(') {
+      open.push(null);
+    } else if (match[0] === ')') {
+      closed = open.pop() ?? null;
+      closedEnd = match.index + 1;
+    } else if (debug !== undefined) {
+      const call = open.at(-1);
+      if (call) runs.add(call);
+    }
+  }
+
+  // The imports of the whole file are known only now.
+  const isFlask = ({ path = '' }) => {
+    const dot = path.lastIndexOf('.');
+    return dot === -1 ? classNames.has(path) : path.slice(dot) === '.Flask' && moduleNames.has(path.slice(0, dot));
+  };
+  const appNames = new Set(created.filter(isFlask).flatMap(({ index }) => assignedNames(masked, index)));
+  return [...runs]
+    .filter(({ receiver, chainedTo }) => (chainedTo ? isFlask(chainedTo) : appNames.has(receiver)))
+    .map(({ index }) => index)
+    .sort((left, right) => left - right);
+}
+
+const pythonFlaskDebugTrue = defineRule({
+  id: 'repo/python-flask-debug-true',
+  title: 'Flask app started with debug=True',
+  category: 'repo',
+  severity: 'warning',
+  cwe: 'CWE-489',
+  docsUrl: DOCS + 'repopython-flask-debug-true',
+  rationale:
+    'With debug=True, Flask starts the Werkzeug debugger. Its console runs Python code from the browser, protected only by a PIN, so anyone who reaches an exposed server may be able to run code on it.',
+  fix: 'Remove debug=True. Use flask run --debug on your own machine, and a production server such as gunicorn for deployments.',
+  appliesTo: ['**/*.py'],
+  check(ctx) {
+    const findings = [];
+    for (const start of flaskDebugCalls(maskPythonSource(ctx.text))) {
+      if (findings.length >= MAX_TOKENS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
+        break;
+      }
+      const { line, column } = positionAt(ctx.text, start);
+      findings.push({
+        line,
+        column,
+        message:
+          'This Flask app runs with debug=True, which starts a debugger that can run code from the browser. Remove it and use flask run --debug on your own machine.',
+      });
+    }
+    return findings;
+  },
+});
+
 export const repoRules = Object.freeze([
   hardcodedToken,
   dangerousEval,
@@ -851,4 +956,5 @@ export const repoRules = Object.freeze([
   tlsRejectUnauthorizedFalse,
   pythonSubprocessShellTrue,
   pythonTempfileMktemp,
+  pythonFlaskDebugTrue,
 ]);
