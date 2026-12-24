@@ -874,3 +874,13 @@ test('container/compose-cap-add-dangerous memoizes long merge chains across many
   assert.equal(found.length, 1);
   assert.equal(found[0].line, 1);
 });
+
+test('container/compose-cap-add-dangerous reads the rest of a service behind a YAML mistake', async (t) => {
+  const result = await composeScan(
+    t,
+    ['services:', '  app:', '    image: example/app:1.0.0', '      cap_add: [SYS_ADMIN]'].join('\n'),
+  );
+  const found = byRule(result, 'container/compose-cap-add-dangerous');
+  assert.equal(found.length, 1);
+  assert.equal(found[0].line, 4);
+});

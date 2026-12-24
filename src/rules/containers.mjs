@@ -751,10 +751,22 @@ const dockerSocketMount = defineRule({
 const MAX_CAP_ADD_FINDINGS = 100;
 
 /**
- * Memoized resolver returning each mapping's effective `cap_add` value nodes
- * in YAML merge precedence order, walking each mapping at most once per file.
+ * The mapping of every Compose service. Behind a YAML mistake, a loose mapping may be the rest of a service.
  */
-function createCapAddResolver() {
+function composeServices(yaml) {
+  const services = yaml.documents
+    .flatMap((root) => mapEntries(root, 'services'))
+    .flatMap((entry) => resolveNode(entry.value)?.entries ?? [])
+    .map((entry) => entry.value);
+  return [...services, ...yaml.strays];
+}
+
+/**
+ * Memoized resolver returning the value nodes that `name` really has in a mapping:
+ * its own, or else those of the first merged mapping that has one. Walks each
+ * mapping at most once per file.
+ */
+function createServiceKeyResolver(name) {
   const cache = new Map();
   const active = new Set();
 
@@ -788,7 +800,7 @@ function createCapAddResolver() {
     while (stack.length > 0) {
       const frame = stack[stack.length - 1];
       if (frame.targets === null) {
-        const own = mapEntries(frame.map, 'cap_add');
+        const own = mapEntries(frame.map, name);
         if (own.length > 0) {
           cache.set(frame.map, own.map((entry) => entry.value));
           active.delete(frame.map);
@@ -840,37 +852,31 @@ const composeCapAddDangerous = defineRule({
   match: isComposeFile,
   check(ctx) {
     const yaml = readYamlFile(ctx);
-    const resolveCapAdd = createCapAddResolver();
+    const resolveCapAdd = createServiceKeyResolver('cap_add');
     const findings = [];
     const seenLists = new Set();
     const seenItems = new Set();
 
-    for (const doc of yaml.documents) {
-      for (const servicesEntry of mapEntries(doc, 'services')) {
-        const services = resolveNode(servicesEntry.value);
-        if (services === null || services.kind !== 'map') continue;
-        for (const serviceEntry of services.entries) {
-          for (const rawList of resolveCapAdd(serviceEntry.value)) {
-            const list = resolveNode(rawList);
-            if (list === null || list.kind !== 'seq' || seenLists.has(list)) continue;
-            seenLists.add(list);
-            for (const item of list.items) {
-              const scalar = scalarNode(item);
-              if (scalar === null || seenItems.has(scalar)) continue;
-              const name = composeValue(scalar).toUpperCase().replace(/^CAP_/, '');
-              if (!DANGEROUS_CAPABILITIES.has(name)) continue;
-              seenItems.add(scalar);
-              if (findings.length >= MAX_CAP_ADD_FINDINGS) {
-                reportFindingLimit(ctx, MAX_CAP_ADD_FINDINGS);
-                return findings;
-              }
-              const offset = scalarOffset(scalar, Math.max(0, scalar.value.search(/\S/)));
-              findings.push({
-                ...yaml.position(offset),
-                message: `This Compose service adds the ${name} capability via cap_add. Remove it and grant only the narrow capabilities the workload needs.`,
-              });
-            }
+    for (const service of composeServices(yaml)) {
+      for (const rawList of resolveCapAdd(service)) {
+        const list = resolveNode(rawList);
+        if (list === null || list.kind !== 'seq' || seenLists.has(list)) continue;
+        seenLists.add(list);
+        for (const item of list.items) {
+          const scalar = scalarNode(item);
+          if (scalar === null || seenItems.has(scalar)) continue;
+          const name = composeValue(scalar).toUpperCase().replace(/^CAP_/, '');
+          if (!DANGEROUS_CAPABILITIES.has(name)) continue;
+          seenItems.add(scalar);
+          if (findings.length >= MAX_CAP_ADD_FINDINGS) {
+            reportFindingLimit(ctx, MAX_CAP_ADD_FINDINGS);
+            return findings;
           }
+          const offset = scalarOffset(scalar, Math.max(0, scalar.value.search(/\S/)));
+          findings.push({
+            ...yaml.position(offset),
+            message: `This Compose service adds the ${name} capability via cap_add. Remove it and grant only the narrow capabilities the workload needs.`,
+          });
         }
       }
     }
