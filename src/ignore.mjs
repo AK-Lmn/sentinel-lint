@@ -31,8 +31,8 @@ function addSuppression(store, ruleIds) {
   for (const ruleId of ruleIds) store.rules.add(ruleId);
 }
 
-// The end of the comment or string that the marker stands in.
-const MARKER_END = /--|\*\/|#\}|^["'`]/;
+// The start of the reason, or the end of the comment that the marker stands in.
+const MARKER_END = /--|\*\/|#\}/;
 
 /** The rule ids behind a marker, or null when the text there names none. */
 function ruleIdsFrom(rest) {
@@ -62,7 +62,8 @@ function ruleIdsFrom(rest) {
     ruleIds.push(text.slice(start, end));
     index = end;
   }
-  return ruleIds.length === 0 && /[\p{L}\p{N}]/u.test(text) ? null : ruleIds;
+  // A quote right behind the marker ends the string it stands in, so other text there is not about it.
+  return ruleIds.length === 0 && !/^["'`]/.test(text) && /[\p{L}\p{N}]/u.test(text) ? null : ruleIds;
 }
 
 /**

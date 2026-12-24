@@ -110,6 +110,11 @@ test('rule ids in quotes are read', () => {
   assert.equal(map.isSuppressed(1, 'repo/dangerous-html-sink'), true);
   assert.equal(map.isSuppressed(1, 'repo/hardcoded-token'), false);
   assert.equal(map.isSuppressed(2, 'repo/dangerous-eval'), false);
+  for (const text of ['{"sentinel-ignore-line": "repo/dangerous-eval"}', 'sentinel-ignore-line"repo/dangerous-eval"', '{"//": "sentinel-ignore-line repo/dangerous-eval", "a": "b"}']) {
+    const line = buildIgnoreMap(`${text}\n`);
+    assert.equal(line.isSuppressed(1, 'repo/dangerous-eval'), true, text);
+    assert.equal(line.isSuppressed(1, 'repo/hardcoded-token'), false, text);
+  }
 });
 
 test('long non-rule text after a marker is scanned quickly', () => {
