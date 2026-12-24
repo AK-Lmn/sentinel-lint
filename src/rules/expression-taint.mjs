@@ -2646,6 +2646,8 @@ function analyzeTokens(tokens, state, events, outerContext) {
     current = commandIndex;
     while (subshells.length > 0 && subshells.at(-1).frame.closedAt <= commandIndex) {
       for (const [name, provenance] of subshells.pop().previous) {
+        // An assignment in a subshell counts also behind it.
+        if (state.get(name) !== undefined && state.get(name).stored !== true) continue;
         if (provenance === undefined) state.delete(name);
         else state.set(name, provenance);
       }
@@ -2705,7 +2707,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
     const addTaint = (name, provenance, replaces) => {
       const current = state.get(name);
       if (current !== undefined && (provenance.weak || (!replaces && current.weak !== true))) return;
-      store(name, provenance);
+      store(name, { ...provenance, stored: current === undefined || current.stored === true });
     };
     const script = scriptSource(command, words, tokens, context);
     if (script !== null) reportOutput(script, preCommandState, events, context, script.consumer);
@@ -2849,7 +2851,8 @@ function analyzeTokens(tokens, state, events, outerContext) {
       const kind = target === null ? 'plain' : printfOutputKind(target.operands.map(staticWordText));
       const uses = kind === 'arguments' ? [...positionalUses(target.operands, preCommandState, context).values()] : [];
       if (uses.length > 0) addTaint(target.name, { ...uses[0], copyName: target.name, number: false }, canClearTaint);
-      else if (target !== null && canClearTaint) clearName(target.name);
+      // What an assignment gave the name stays: a later `read` is not followed.
+      else if (target !== null && canClearTaint && state.get(target.name)?.stored === true) store(target.name, undefined);
     }
 
     const newArguments = resolved.commandName === 'set' && !command.inFunctionBody ? positionalWords(words, resolved.effectiveIndex) : null;
