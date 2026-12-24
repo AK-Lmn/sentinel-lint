@@ -259,6 +259,40 @@ const NEW_RULE_SHAPES = {
   'npmrc quoted key': [npmrc, { '.npmrc': '"strict-ssl"=false\n' }],
   'npmrc carriage return': [npmrc, { '.npmrc': 'save=true\rstrict-ssl=false\r' }],
 };
+const host = 'k8s/host-network-enabled', orb = 'circleci/mutable-orb';
+const O = (text) => ({ '.circleci/config.yml': text });
+const V = 'circleci/node@volatile';
+Object.assign(NEW_RULE_SHAPES, {
+  'pod in JSON': [host, K('{\n "kind": "Pod",\n "spec": {\n  "hostNetwork": true\n }\n}\n')],
+  'pod in a flow mapping on several lines': [host, K('{kind: Pod, spec: {\n  containers: [],\n  hostPID: true}}\n')],
+  'escaped host key': [host, K('kind: Pod\nspec:\n  "host\\u004eetwork": true\n')],
+  'explicit host key': [host, K('kind: Pod\nspec:\n  ? hostIPC\n  : true\n')],
+  'host value on the next line': [host, K('kind: Pod\nspec:\n  hostPID:\n    true\n')],
+  'host value as an alias': [host, K('x: &x true\nkind: Pod\nspec:\n  hostPID: *x\n')],
+  'host value as a word': [host, K('kind: Pod\nspec:\n  hostPID: yes\n')],
+  'tagged host value': [host, K('kind: Pod\nspec:\n  hostPID: !!bool "true"\n')],
+  'pod spec as an alias': [host, K('x: &x {hostPID: true}\nkind: Deployment\nspec: {template: {spec: *x}}\n')],
+  'pod spec through a merge key': [host, K('x: &x {hostPID: true}\nkind: Pod\nspec:\n  <<: *x\n  containers: []\n')],
+  'pod kind as an alias': [host, K('x: &x Pod\nkind: *x\nspec: {hostPID: true}\n')],
+  'tagged pod kind': [host, K('kind: !!str Pod\nspec: {hostPID: true}\n')],
+  'pod kind over two lines': [host, K('kind:\n  Pod\nspec: {hostPID: true}\n')],
+  'list items as aliases': [host, K('x: &x {kind: Pod, spec: {hostPID: true}}\nkind: List\nitems: [*x]\n')],
+  'list in JSON': [host, K('{"kind": "List", "items": [\n{"kind": "Pod", "spec": {"hostPID": true}}]}\n')],
+  'pod after a syntax error': [host, K('kind: Pod\nmetadata: {a: ]}\nspec:\n  hostPID: true\n')],
+  'pod in a Helm chart': [host, { 'charts/a/templates/a.yaml': 'kind: DaemonSet\nspec:\n  template:\n    {{- with .Values.x }}\n    metadata: {{ toYaml . | nindent 6 }}\n    {{- end }}\n    spec: {hostNetwork: true, name: {{ .Values.name }}}\n' }],
+  'orbs in JSON': [orb, O(`{\n"version": 2.1,\n"orbs": {\n"node": "${V}"}}\n`)],
+  'orbs in a flow mapping on several lines': [orb, O(`orbs: {\n  node: ${V},\n}\n`)],
+  'escaped orbs key': [orb, O(`"\\u006frbs":\n  node: ${V}\n`)],
+  'explicit orbs key': [orb, O(`? orbs\n: {node: ${V}}\n`)],
+  'orb as an alias': [orb, O(`x: &x ${V}\norbs:\n  node: *x\n`)],
+  'orbs as an alias': [orb, O(`x: &x {node: ${V}}\norbs: *x\n`)],
+  'orbs through a merge key': [orb, O(`x: &x {node: ${V}}\norbs:\n  <<: *x\n  go: circleci/go@1.11.0\n`)],
+  'orb as a block scalar': [orb, O(`orbs:\n  node: >-\n    ${V}\n`)],
+  'tagged orb': [orb, O(`orbs:\n  node: !!str ${V}\n`)],
+  'orb with escapes': [orb, O('orbs:\n  node: "circleci/node\\x40volatile"\n')],
+  'orbs after a document marker': [orb, O(`---\norbs:\n  node: ${V}\n`)],
+});
+
 for (const [name, [wanted, tree]] of Object.entries(NEW_RULE_SHAPES)) {
   test(`shape is found: ${name}`, async (t) => assert.ok((await ruleIds(t, tree)).has(wanted)));
 }
@@ -394,6 +428,16 @@ const CLEAN = {
   'plain postinstall': ['supply-chain/lifecycle-script', { 'package.json': '{"scripts":{"postinstall":"node scripts/setup.js"}}' }],
 };
 
+Object.assign(CLEAN, {
+  'own host setting replaces a merged one': [host, K('x: &x {hostPID: true}\nkind: Pod\nspec:\n  <<: *x\n  hostPID: false\n')],
+  'host value as text': [host, K('kind: Pod\nspec: {hostPID: !!str true, hostIPC: "yes"}\n')],
+  'host key in another case': [host, K('kind: Pod\nspec: {hostpid: true}\n')],
+  'pod kind from another document': [host, K('kind: Pod\n---\nspec: {hostPID: true}\n')],
+  'pod in a custom resource': [host, K('kind: Workload\nspec: {hostPID: true, template: {spec: {hostPID: true}}}\n')],
+  'orb that is an unknown alias': [orb, O('orbs:\n  node: *nothing\n')],
+  'orb in a comment': [orb, O(`orbs:\n  node: circleci/node@5.2.0 # ${V}\n`)],
+  'orbs of an inline orb': [orb, O(`orbs: {local: {orbs: {node: ${V}}}}\n`)],
+});
 for (const [name, [unwanted, tree]] of Object.entries(CLEAN)) {
   test(`clean text stays clean: ${name}`, async (t) => {
     const ids = await ruleIds(t, tree);

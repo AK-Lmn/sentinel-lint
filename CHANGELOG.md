@@ -20,6 +20,7 @@ A security release. Update if you use sentinel-lint to block pull requests.
 - Files in UTF-16 or with one NUL byte, and a `CLAUDE.md` that is a link to another file in the repository, were skipped without a word.
 - The GitHub Action scanned nothing and passed when its own folder was reached through a symbolic link, as on some self-hosted runners.
 - Crafted files could keep the scanner busy for minutes. The work for one file is now limited, and so is what all workflows of a scan together repeat through YAML aliases. Going over a limit makes the scan incomplete. The other limits are per file, so many large crafted files still take time in proportion to their number.
+- `--output` followed a link in the scanned repository to a file outside of it, and wrote the report there. That is now an error.
 - A file name, a configuration key or an MCP server name could write a workflow command into a CI log, or a link into the step summary.
 
 ### Changed
@@ -41,7 +42,7 @@ A security release. Update if you use sentinel-lint to block pull requests.
 - Added `k8s/privileged-container`, which reports privileged containers in Kubernetes manifests and Helm charts. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#44](https://github.com/draarivpatel-ui/sentinel-lint/pull/44).
 - Added `k8s/host-network-enabled`, which reports a pod spec that shares the network, PID or IPC namespace of its node. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#48](https://github.com/draarivpatel-ui/sentinel-lint/pull/48).
 - Added `circleci/mutable-orb`, which reports a CircleCI orb on `volatile`, a major-only version or no version. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#49](https://github.com/draarivpatel-ui/sentinel-lint/pull/49).
-- Added `--write-baseline` and `--baseline`, and a `baseline` input for the GitHub Action, so that only new findings fail a scan. A baseline inside the scanned folder can be edited by the pull request being checked, so changes to it need review. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#47](https://github.com/draarivpatel-ui/sentinel-lint/pull/47).
+- Added `--write-baseline` and `--baseline`, and a `baseline` input for the GitHub Action, so that only new findings fail a scan. A baseline inside the scanned folder can be edited by the pull request being checked, so changes to it need review. A baseline never makes an incomplete scan pass. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#47](https://github.com/draarivpatel-ui/sentinel-lint/pull/47).
 - Thank you @thecodeworm for all of these. The pack now has 40 rules.
 - `getMembers` returns every entry of a repeated JSON key.
 
@@ -54,6 +55,7 @@ A security release. Update if you use sentinel-lint to block pull requests.
   - one of those files as a symbolic link to a file that the scan did not read
   - a file or folder that cannot be read, or folders more than 32 levels deep
   - a rule or plugin that fails, or a file that is too large or too deeply nested for a rule
+  - a file with more than 100 findings of one rule, for the rules that stop there
   - a file that goes over a work limit, for example one that repeats a large block through YAML aliases or holds many quotes or lists that never close
 
   Raise the limit or exclude the path. `--fail-on off` and `fail-on: none` still never fail after a scan.

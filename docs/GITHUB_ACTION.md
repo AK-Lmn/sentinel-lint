@@ -131,14 +131,15 @@ npx sentinel-lint scan . --write-baseline sentinel-baseline.json
 
 ```yaml
 - name: sentinel-lint
-  uses: draarivpatel-ui/sentinel-lint@v0.5.0
+  uses: draarivpatel-ui/sentinel-lint@v0.5.1
   with:
     baseline: sentinel-baseline.json
 ```
 
-The `baseline` input needs a release that includes it; `v0.5.0` does not. A
+The `baseline` input needs `v0.5.1` or later. A
 missing or invalid file fails the step with exit code 2. The step summary shows
-how many findings are known and new, and lists stale entries.
+how many findings are known and new, and lists stale entries. A baseline never
+makes an [incomplete scan](configuration.md#incomplete-scans) pass: the step still fails with exit code 4.
 
 A baseline inside the scanned folder can be edited by the pull request that is
 being checked. Require review for changes to it, for example with a
@@ -160,7 +161,7 @@ Or use the copy from the base branch, which the pull request cannot change:
     git fetch --no-tags --depth=1 origin "$BASE_SHA"
     rm -rf -- base-baseline.json
     git show "$BASE_SHA:sentinel-baseline.json" > base-baseline.json
-- uses: draarivpatel-ui/sentinel-lint@v0.5.0
+- uses: draarivpatel-ui/sentinel-lint@v0.5.1
   with:
     baseline: ${{ github.event_name == 'pull_request' && 'base-baseline.json' || 'sentinel-baseline.json' }}
 ```

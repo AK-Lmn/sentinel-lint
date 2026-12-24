@@ -73,6 +73,7 @@ A scan is incomplete when a finding could be missing:
   instruction file, MCP manifest, `package.json` or `.npmrc` that is larger than `maxFileSize`
 - one of those names as a symbolic link to a file that the scan did not read
 - a rule or plugin that failed, or a file that is too large or too deeply nested for a rule
+- a file with more than 100 findings of one rule, for rules that stop there
 - a file that goes over a work limit, for example one that repeats a large block through YAML aliases or holds many quotes or lists that never close. For workflows there is also a limit on what all files of a scan together repeat through aliases
 
 The reports name every reason, `summary.complete` is `false` in JSON and
@@ -101,7 +102,9 @@ sentinel-lint scan . --baseline sentinel-baseline.json
 ```
 
 `--write-baseline` records every current finding, whatever its severity, and
-exits 0. It cannot be combined with `--baseline`. To clean up or extend a
+exits 0. After an [incomplete scan](#incomplete-scans) it says that findings can be
+missing from the file and exits 4, unless `--fail-on` is `off`. It cannot be
+combined with `--baseline`. To clean up or extend a
 baseline, write it again. Use the same scan path to write and to read it,
 because file paths in the baseline are relative to the scan root.
 
@@ -110,7 +113,7 @@ count toward `--fail-on`:
 
 | Format | Known and new findings | Stale entries |
 | ------ | ---------------------- | ------------- |
-| terminal | `[known]` before the message, counts in the summary | Listed in the report, only counted with `--quiet` |
+| terminal | `[known]` before the message, counts in the summary | The first 100 are listed, only counted with `--quiet` |
 | JSON | `baselineState` of `unchanged` or `new` on each finding | `baseline.stale` |
 | SARIF | `baselineState` of `unchanged` or `new` on each result | `runs[0].properties.baseline.stale` |
 
@@ -119,6 +122,13 @@ again after a cleanup: until then, a new finding that matches the entry counts
 as known, up to the recorded number. When `--max-findings` caps the terminal
 report, new findings take the places first. A baseline file that is missing,
 invalid or larger than 50 MB stops the scan with exit code 2.
+
+A baseline never makes an incomplete scan pass. When every finding is known but
+a file could not be checked, the exit code is 4. Entries that were not found in
+such a scan can belong to the part that was not checked, so do not remove them.
+
+`--write-baseline` and `--output` refuse a path inside the scanned folder that is
+a link to a file outside of it.
 
 Known findings stay in the SARIF log, so they can still appear as code scanning
 alerts after an upload.
@@ -137,8 +147,8 @@ This also means:
   and message is not noticed.
 - Some rules report a problem once per file, job or step. Another copy there
   is not a separate finding, so it is not new.
-- Rules stop at a fixed number of findings per file. In a file that already
-  reaches that limit, an extra one may not be reported at all.
+- Some rules stop at 100 findings per file. A file with more makes the scan
+  incomplete, because an extra one would not be reported.
 - A renamed file, or a changed message after an upgrade or an edit, makes the
   finding new and its old entry stale.
 - A fingerprint is an unsalted hash of the rule id, file path and message. If a

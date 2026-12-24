@@ -54,6 +54,8 @@ export const mutableOrbRule = defineRule({
       for (const entry of root.entries) if (scalarNode(entry.key)?.value === 'orbs') queue.push(entry.value);
     }
     const visited = new Set();
+    // Many orbs can share one value, so what it means is worked out once.
+    const reasons = new Map([[null, null]]);
     for (let index = 0; index < queue.length; index += 1) {
       const orbs = resolveNode(queue[index]);
       if (orbs === null || visited.has(orbs)) continue;
@@ -64,7 +66,8 @@ export const mutableOrbRule = defineRule({
         const key = scalarNode(entry.key);
         if (key?.value === '<<') queue.push(entry.value);
         const value = key === null || key.value === '<<' ? null : referenceNode(entry.value);
-        const reason = value === null ? null : mutableReason(value.value);
+        if (!reasons.has(value)) reasons.set(value, mutableReason(value.value));
+        const reason = reasons.get(value);
         if (reason === null) continue;
         if (findings.length >= MAX_FINDINGS_PER_FILE) {
           reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);

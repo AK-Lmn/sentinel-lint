@@ -132,6 +132,13 @@ test('a security file over the size limit is incomplete, a large data file is no
   assert.equal((await scanTree(t, { 'data.csv': big }, { config })).complete, true);
 });
 
+test('a CircleCI config is read first and has to be read', async (t) => {
+  const config = 'orbs:\n  node: circleci/node@volatile\n';
+  const result = await scanTree(t, { 'a.txt': 'a\n', '.circleci/config.yml': config, 'sub/.circleci/config.yaml': '#'.repeat(3000) }, { config: { maxFiles: 2, maxFileSize: 2000 } });
+  assert.ok(result.findings.some((finding) => finding.ruleId === 'circleci/mutable-orb'));
+  assert.ok(result.incomplete.some((entry) => entry.code === 'security-file-too-large'));
+});
+
 test('an unreadable file or directory is incomplete', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
   const root = await makeTree(t, { 'Dockerfile': 'FROM a\n', 'sub/a.txt': 'a\n' });
   await chmod(path.join(root, 'Dockerfile'), 0o000);
@@ -291,6 +298,7 @@ const LIMITED = {
   compose: { 'compose.yml': `x: ${'['.repeat(3000)}${']'.repeat(3000)}\nservices: {a: {privileged: true}}\n` },
   kubernetes: { 'k8s/a.yaml': `x: ${'['.repeat(3000)}${']'.repeat(3000)}\nsecurityContext: {privileged: true}\n` },
   'Helm template': { 'k8s/a.yaml': `{{ if a }}x: ${'['.repeat(3000)}${']'.repeat(3000)}{{ end }}\nsecurityContext: {privileged: true}\n` },
+  circleci: { '.circleci/config.yml': `x: ${'['.repeat(3000)}${']'.repeat(3000)}\norbs: {a: b/c@1}\n` },
   mcp: { 'mcp.json': DEEP_JSON },
   npm: { 'package.json': DEEP_JSON },
 };
@@ -303,6 +311,7 @@ const READ_BY = {
   compose: COMPOSE_RULES,
   kubernetes: /^k8s\//,
   'Helm template': /^k8s\//,
+  circleci: /^circleci\//,
   mcp: /^mcp\//,
   npm: /^supply-chain\/(?:lifecycle-script|git-url-dependency)$/,
 };
