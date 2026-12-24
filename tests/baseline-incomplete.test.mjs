@@ -205,3 +205,50 @@ test('a file with more findings of a rule than are listed is an incomplete scan'
     }
   }
 });
+
+test('no chain of planted links makes a report leave the repository', async (t) => {
+  const base = await makeTree(t, { 'repo/SECURITY.md': '# Security\n', 'repo/sub/a.txt': 'a\n', 'repo/summary.md': '', 'victim.txt': 'keep\n' });
+  const root = path.join(base, 'repo');
+  const links = {
+    // The system follows "d" before the "..", a text comparison does not.
+    d: '.',
+    'dots.json': 'd/../victim.txt',
+    'new-dots.json': 'd/../new.txt',
+    'dangling.json': '../new.txt',
+    'deep.json': 'sub/up/victim.txt',
+    'sub/up': 'back',
+    'sub/back': '../d/..',
+    'chain.json': 'dots.json',
+    'missing.json': 'sub/none/../../../new.txt',
+    'loop.json': 'loop.json',
+  };
+  for (const [name, target] of Object.entries(links)) if (!(await link(t, target, path.join(root, name)))) return;
+  await link(t, base, path.join(root, 'absolute'));
+
+  const names = [...Object.keys(links).filter((name) => name.endsWith('.json')), 'absolute/new.txt', 'sub/up/new.txt'];
+  for (const name of names) {
+    for (const option of ['--output', '--write-baseline']) {
+      const result = await cli(root, option, name);
+      assert.equal(result.code, EXIT_CODES.usage, `${option} ${name}`);
+      assert.match(result.stderr, /goes through a link that leaves/);
+    }
+    const { code, log } = await action(root, { FORMAT: 'sarif', SARIF_FILE: name });
+    assert.equal(code, EXIT_CODES.usage, `sarif-file ${name}`);
+    assert.match(log, /sarif-file must stay inside the GitHub workspace/);
+  }
+  assert.equal(await readFile(path.join(base, 'victim.txt'), 'utf8'), 'keep\n');
+  await assert.rejects(stat(path.join(base, 'new.txt')));
+});
+
+test('links that stay in the repository still work for reports', async (t) => {
+  const root = await makeTree(t, { 'SECURITY.md': '# Security\n', 'sub/a.txt': 'a\n' });
+  if (!(await link(t, 'sub', path.join(root, 'folder')))) return;
+  await link(t, 'folder/../new.json', path.join(root, 'report.json'));
+  assert.equal((await cli(root, '--output', 'report.json')).code, EXIT_CODES.ok);
+  await stat(path.join(root, 'new.json'));
+  const { code } = await action(root, { FORMAT: 'sarif', SARIF_FILE: 'folder/deeper/a.sarif' });
+  assert.equal(code, EXIT_CODES.ok);
+  await stat(path.join(root, 'sub/deeper/a.sarif'));
+  // A baseline must not overwrite the report, also when a link names one of them.
+  assert.equal((await cli(root, '--output', 'new.json', '--write-baseline', 'report.json')).code, EXIT_CODES.usage);
+});

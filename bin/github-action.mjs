@@ -13,6 +13,7 @@ import { formatReport, toSarif } from '../src/reporters/index.mjs';
 import { artifactUri } from '../src/reporters/sarif.mjs';
 import { escapeJsonLog, singleLine } from '../src/text.mjs';
 import { VERSION } from '../src/version.mjs';
+import { writeTarget } from '../src/write-target.mjs';
 
 export class ActionInputError extends Error {
   constructor(message) {
@@ -202,28 +203,13 @@ async function existingRealPath(candidate, label) {
 }
 
 async function resolveOutputPath(candidate, workspace) {
-  const missing = [];
-  let existing = candidate;
-  for (;;) {
-    try {
-      const real = await fs.realpath(existing);
-      const resolved = path.join(real, ...missing);
-      if (!inside(workspace, resolved)) {
-        throw new ActionInputError('sarif-file must stay inside the GitHub workspace');
-      }
-      if (missing.length === 0) {
-        const stat = await fs.stat(resolved);
-        if (stat.isDirectory()) throw new ActionInputError('sarif-file points at a directory');
-      }
-      return resolved;
-    } catch (error) {
-      if (error instanceof ActionInputError) throw error;
-      const parent = path.dirname(existing);
-      if (parent === existing) throw new ActionInputError('sarif-file has no existing parent directory');
-      missing.unshift(path.basename(existing));
-      existing = parent;
-    }
+  const target = await writeTarget(candidate);
+  if (target === null || !inside(workspace, target)) {
+    throw new ActionInputError('sarif-file must stay inside the GitHub workspace');
   }
+  const stat = await fs.stat(target).catch(() => null);
+  if (stat?.isDirectory()) throw new ActionInputError('sarif-file points at a directory');
+  return target;
 }
 
 async function resolvePathInput(rawValue, cwd, workspace, label) {

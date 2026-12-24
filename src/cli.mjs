@@ -23,6 +23,7 @@ import { loadBuiltinRules, RULE_COUNT } from './rules/index.mjs';
 import { meetsThreshold, SEVERITIES } from './rule-api.mjs';
 import { singleLine } from './text.mjs';
 import { VERSION } from './version.mjs';
+import { writeTarget } from './write-target.mjs';
 
 export const EXIT_CODES = Object.freeze({ ok: 0, findings: 1, usage: 2, internal: 3, incomplete: 4 });
 
@@ -275,25 +276,7 @@ function summarize(result) {
 /** Whether two paths name one file, also through a link. Either may not exist yet. */
 async function isSameFile(left, right) {
   if (right === null) return false;
-  const real = async (file) => {
-    try {
-      return await fs.realpath(file);
-    } catch {
-      const parent = await fs.realpath(path.dirname(file)).catch(() => path.dirname(file));
-      return path.join(parent, path.basename(file));
-    }
-  };
-  return left === right || (await real(left)) === (await real(right));
-}
-
-/** Where a write to `file` ends up. Links are followed, also one to a file that does not exist yet. */
-async function writeTarget(file, hops = 0) {
-  const folder = path.dirname(file);
-  if (folder === file) return file;
-  const parent = await fs.realpath(folder).catch(() => (hops > 40 ? folder : writeTarget(folder, hops + 1)));
-  const located = path.join(parent, path.basename(file));
-  const target = hops > 40 ? null : await fs.readlink(located).catch(() => null);
-  return target === null ? located : writeTarget(path.resolve(parent, target), hops + 1);
+  return left === right || (await writeTarget(left)) === (await writeTarget(right));
 }
 
 /**
@@ -304,9 +287,9 @@ async function assertWritesInside(file, name, folders) {
   if (file === null) return;
   const target = await writeTarget(file);
   for (const folder of folders) {
-    const real = await fs.realpath(folder).catch(() => folder);
+    const real = await writeTarget(folder);
     const inside = (root, item) => !/^\.\.(?:[\\/]|$)/.test(path.relative(root, item)) && !path.isAbsolute(path.relative(root, item));
-    if (inside(folder, file) && !inside(real, target)) {
+    if (inside(folder, file) && (target === null || real === null || !inside(real, target))) {
       throw new UsageError(`${name} goes through a link that leaves ${folder}. Give the path of the real file instead`);
     }
   }
