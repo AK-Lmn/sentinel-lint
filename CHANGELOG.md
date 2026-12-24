@@ -4,6 +4,8 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-24
+
 ### Added
 
 - Added `repo/python-flask-debug-true`, which reports Flask apps started with `debug=True`. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#105](https://github.com/draarivpatel-ui/sentinel-lint/pull/105).
@@ -193,7 +195,8 @@ A security release. Update if you use sentinel-lint to block pull requests.
 - Repositories using external fetch or browser MCP servers beside privileged filesystem, shell or git servers may see new findings. Prefer read-only or sandboxed server configuration.
 - Safer double-quoted env references remain accepted, but unsafe unquoted, command-position, eval, source and shell `-c` uses can now fail scans at error severity.
 
-[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.5.0...v0.5.1
