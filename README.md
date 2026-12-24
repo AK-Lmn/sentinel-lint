@@ -30,7 +30,7 @@ Dockerfiles, Compose files, Kubernetes manifests, Helm charts and Terraform. It
 also finds committed credentials, such as cloud keys and database passwords. It
 tells you what is wrong, where it is and how to fix it.
 
-It ships **63 security rules**, runs offline and has no runtime dependencies.
+It ships **64 security rules**, runs offline and has no runtime dependencies.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/draarivpatel-ui/sentinel-lint/main/.github/assets/demo.png" width="820" alt="sentinel-lint scanning the bundled vulnerable example and reporting one critical, two error and one warning finding">
@@ -98,7 +98,7 @@ To see findings in the Security tab of your repository, follow the
 | Attack chains | 1 | Weak CI combined with risky agent or MCP settings in one repository |
 
 <details>
-<summary><b>See all 63 rules</b></summary>
+<summary><b>See all 64 rules</b></summary>
 
 | Rule | Severity | Catches |
 | ---- | -------- | ------- |
