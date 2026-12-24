@@ -622,6 +622,115 @@ const tlsRejectUnauthorizedFalse = defineRule({
   },
 });
 
+const PYTHON_SUBPROCESS_CALL_RE =
+  /(?<![\w.])subprocess\s*\.\s*(?:run|Popen|call|check_call|check_output)\s*\(/g;
+const PYTHON_SHELL_TRUE_RE = /(?<![\w.])shell\s*=\s*True\b/;
+
+/**
+ * Blank out Python comments and string literal contents while preserving
+ * character offsets and newlines, so docs, examples and string arguments
+ * mentioning `shell=True` do not trigger findings.
+ */
+function maskPythonSource(text) {
+  const out = [];
+  let copied = 0;
+  let index = 0;
+
+  function blank(from, to) {
+    if (to <= from) return;
+    out.push(text.slice(copied, from), text.slice(from, to).replace(/[^\n]/g, ' '));
+    copied = to;
+  }
+
+  while (index < text.length) {
+    const char = text[index];
+    if (char === '#') {
+      let end = text.indexOf('\n', index);
+      if (end === -1) end = text.length;
+      blank(index, end);
+      index = end;
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      const triple = text.slice(index, index + 3) === char.repeat(3);
+      const quoteLen = triple ? 3 : 1;
+      const start = index + quoteLen;
+      index = start;
+      while (index < text.length) {
+        if (text[index] === '\\') {
+          index += 2;
+          continue;
+        }
+        if (triple) {
+          if (text.slice(index, index + 3) === char.repeat(3)) break;
+        } else if (text[index] === char || text[index] === '\n') {
+          break;
+        }
+        index += 1;
+      }
+      const end = Math.min(index, text.length);
+      blank(start, end);
+      index = triple && text.slice(end, end + 3) === char.repeat(3) ? end + 3 : Math.min(end + 1, text.length);
+      continue;
+    }
+    index += 1;
+  }
+
+  out.push(text.slice(copied));
+  return out.join('');
+}
+
+function findMatchingParen(text, openIndex) {
+  let depth = 0;
+  for (let i = openIndex; i < text.length; i += 1) {
+    if (text[i] === '(') depth += 1;
+    else if (text[i] === ')') {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return text.length - 1;
+}
+
+const pythonSubprocessShellTrue = defineRule({
+  id: 'repo/python-subprocess-shell-true',
+  title: 'Python subprocess called with shell=True',
+  category: 'repo',
+  severity: 'error',
+  cwe: 'CWE-78',
+  docsUrl: DOCS + 'repopython-subprocess-shell-true',
+  rationale:
+    'Calling subprocess.run, subprocess.Popen, subprocess.call, subprocess.check_call or subprocess.check_output with shell=True invokes a system shell and enables OS command injection when any argument is untrusted.',
+  fix: 'Pass the command and arguments as a list with shell=False (the default) instead of shell=True.',
+  appliesTo: ['**/*.py'],
+  check(ctx) {
+    const masked = maskPythonSource(ctx.text);
+    const findings = [];
+    PYTHON_SUBPROCESS_CALL_RE.lastIndex = 0;
+    let match = PYTHON_SUBPROCESS_CALL_RE.exec(masked);
+    while (match !== null) {
+      const openParen = match.index + match[0].length - 1;
+      const closeParen = findMatchingParen(masked, openParen);
+      const args = masked.slice(openParen + 1, closeParen);
+      if (PYTHON_SHELL_TRUE_RE.test(args)) {
+        if (findings.length >= MAX_TOKENS_PER_FILE) {
+          reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
+          break;
+        }
+        const { line, column } = positionAt(ctx.text, match.index);
+        findings.push({
+          line,
+          column,
+          message:
+            'subprocess call passes shell=True, which invokes a system shell and risks command injection. Pass an argument list without shell=True.',
+        });
+      }
+      match = PYTHON_SUBPROCESS_CALL_RE.exec(masked);
+    }
+    return findings;
+  },
+});
+
 export const repoRules = Object.freeze([
   hardcodedToken,
   dangerousEval,
@@ -630,4 +739,5 @@ export const repoRules = Object.freeze([
   missingSecurityPolicy,
   committedDotenv,
   tlsRejectUnauthorizedFalse,
+  pythonSubprocessShellTrue,
 ]);

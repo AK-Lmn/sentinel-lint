@@ -553,3 +553,37 @@ test('repo/tls-reject-unauthorized-false ignores types, prose in templates and l
   });
   assert.equal(byRule(result, 'repo/tls-reject-unauthorized-false').length, 0);
 });
+
+test('repo/python-subprocess-shell-true flags subprocess calls with shell=True', async (t) => {
+  const result = await scanTree(t, {
+    'app.py': [
+      'import subprocess',
+      'subprocess.run("echo hi", shell=True)',
+      'subprocess.Popen(["sh", "-c", cmd], shell=True)',
+      'subprocess.call(cmd, shell=True)',
+      'subprocess.check_call(cmd, shell=True)',
+      'subprocess.check_output(\n  cmd,\n  shell = True\n)',
+    ].join('\n') + '\n',
+  });
+  const findings = byRule(result, 'repo/python-subprocess-shell-true');
+  assert.equal(findings.length, 5);
+  assert.deepEqual(
+    findings.map((f) => f.line),
+    [2, 3, 4, 5, 6]
+  );
+});
+
+test('repo/python-subprocess-shell-true ignores comments, strings and near-misses', async (t) => {
+  const result = await scanTree(t, {
+    'clean.py': [
+      'import subprocess',
+      '# subprocess.run("echo hi", shell=True)',
+      'DOC = """subprocess.run("echo hi", shell=True)"""',
+      "MSG = 'Never pass shell=True to subprocess.run'",
+      'subprocess.run(["echo", "shell=True"])',
+      'subprocess.run(["echo", arg], shell=False)',
+      'subprocess.run(["echo", arg])',
+    ].join('\n') + '\n',
+  });
+  assert.equal(byRule(result, 'repo/python-subprocess-shell-true').length, 0);
+});

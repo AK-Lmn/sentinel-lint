@@ -1140,6 +1140,32 @@ Remove the override so TLS verification stays enabled. For internal or
 self-signed certificates, configure the trusted CA certificate with
 `NODE_EXTRA_CA_CERTS` or the `ca` TLS option instead.
 
+## repo/python-subprocess-shell-true
+
+- Severity: error
+- CWE: CWE-78
+- Files: `**/*.py`
+
+Flags Python calls to `subprocess.run`, `subprocess.Popen`, `subprocess.call`,
+`subprocess.check_call` and `subprocess.check_output` that pass `shell=True`.
+Comments and string literals are masked so documentation or examples mentioning
+`shell=True` do not trigger findings.
+
+Invoking a system shell with `shell=True` enables OS command injection if any
+part of the command comes from untrusted input.
+
+```python
+# finding
+subprocess.run(f"echo {user_input}", shell=True)
+
+# safe
+subprocess.run(["echo", user_input], shell=False)
+subprocess.run(["echo", user_input])
+```
+
+Pass the command and its arguments as a list and omit `shell=True` (or set
+`shell=False`).
+
 ## supply-chain/lifecycle-script
 
 Severity: `error` | CWE: CWE-829 | OWASP: A08:2021-Software and Data Integrity Failures | Applies to: `**/package.json`
