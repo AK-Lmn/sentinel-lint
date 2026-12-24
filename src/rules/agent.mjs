@@ -386,7 +386,7 @@ const AUTH_HEADER_RE =
 // Hosts that take a credential whose name says where it belongs, from the
 // GitHub, npm and AWS documentation. AWS is limited to "service.region", since
 // names in front of that, such as execute-api and buckets, belong to customers.
-const GITHUB_HOST_RE = /^(?:(?:[\w-]+\.)*(?:github\.com|githubusercontent\.com|githubcopilot\.com|ghe\.com)|ghcr\.io|models\.github\.ai)$/;
+const GITHUB_HOST_RE = /^(?:(?:[\w-]+\.)*(?:github\.com|githubusercontent\.com|githubcopilot\.com|ghe\.com)|ghcr\.io)$/;
 const NPM_HOST_RE = /^registry\.npmjs\.org$/;
 const AWS_HOST_RE = /^[a-z0-9-]+(?:\.dualstack)?(?:\.[a-z]{2,4}(?:-[a-z]+)+-\d)?\.(?:amazonaws\.com(?:\.cn)?|api\.aws)$/;
 const VENDOR_HOSTS = new Map([
@@ -447,8 +447,8 @@ function shellishTokens(line) {
 }
 
 const REQUEST_WORD_RE = /(^|[(`"'/])(curl|wget)(?:\.exe)?$/i;
-// Commands that print or run their arguments. After one of these, "curl" is text.
-const TEXT_COMMAND_RE = /(?:^|[(`"'/])(?:awk|base64|bash|cat|echo|jq|node|perl|print|printf|python[\d.]*|ruby|sed|sh|tee|xargs|zsh)$/i;
+// Commands that print their arguments or run them as a script. After one of these, "curl" is text.
+const TEXT_COMMAND_RE = /(?:^|[(`"'/])(?:awk|base64|bash|cat|echo|jq|node|perl|print|printf|python[\d.]*|ruby|sed|sh|tee|zsh)$/i;
 // Options that take the next word, which is then no option and no address.
 const CURL_FLAGS = '[0-9#:BGIJLMNORSVZafghijklnpqsv]*';
 const CURL_VALUE_RE = new RegExp(
