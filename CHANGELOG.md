@@ -4,6 +4,10 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+### Added
+
+- Added `--fix`, which repairs `actions/script-injection` findings by moving the expression into `env:` and using a quoted variable, and `--fix-dry-run`, which prints the change as a diff and writes nothing. Cases that are not clear are skipped and listed with a reason. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#100](https://github.com/draarivpatel-ui/sentinel-lint/pull/100).
+
 ## [0.8.1] - 2026-12-24
 
 ### Security
@@ -34,7 +38,6 @@ These cases made a scan pass although a rule should have reported something. Fou
 
 ### Added
 
-- Added `--fix`, which repairs `actions/script-injection` findings by moving the expression into `env:` and using a quoted variable, and `--fix-dry-run`, which prints the change as a diff and writes nothing. Cases that are not clear are skipped and listed with a reason.
 - Added `k8s/seccomp-profile-unconfined`, which reports a pod or container that turns seccomp filtering off. Contributed by [@AK-Lmn](https://github.com/AK-Lmn) in [#91](https://github.com/draarivpatel-ui/sentinel-lint/pull/91).
 - Added `gitlab/mutable-image-tag`, which reports a GitLab CI job image without a tag or on `latest`. Contributed by [@Valoux-sec](https://github.com/Valoux-sec) in [#57](https://github.com/draarivpatel-ui/sentinel-lint/pull/57).
 - Added `k8s/apparmor-profile-unconfined`, which reports a pod, container or annotation that turns AppArmor off. Contributed by [@techkayacodes](https://github.com/techkayacodes) in [#97](https://github.com/draarivpatel-ui/sentinel-lint/pull/97).
