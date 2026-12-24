@@ -160,7 +160,7 @@ with a [plugin](docs/plugins.md).
 - **Contained.** Built-in rules receive text and never open files. One broken
   rule becomes a diagnostic and the scan continues. Plugins are ordinary code
   and are not sandboxed.
-- **Tested.** 1314 tests run on Linux and Windows with Node.js 18, 20, 22 and 24.
+- **Tested.** 1689 tests run on Linux and Windows with Node.js 18, 20, 22 and 24.
 
 The rules are high precision heuristics, not proof of safety. One rule links
 evidence from several files, but none follow data across files, resolve
